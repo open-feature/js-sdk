@@ -158,6 +158,22 @@ const enabled = useFlag(flagKey, false);
 
 Changing a reactive input re-evaluates the flag.
 
+### Evaluating outside a component
+
+Composables use the client from the plugin or `<OpenFeatureProvider>` by default.
+Pass `client` in the evaluation options to evaluate where no provider is available, such as router guards or Pinia setup stores.
+An explicit client takes precedence over an injected one.
+
+```ts
+import { OpenFeature } from '@openfeature/web-sdk';
+import { useStringFlagValue } from '@openfeature/vue-sdk';
+
+const client = OpenFeature.getClient('my-domain');
+const theme = useStringFlagValue('theme', 'light', { client });
+```
+
+Outside an active effect scope, provider event handlers are not removed automatically.
+
 ### Awaiting provider readiness
 
 Evaluation composables return their current value immediately and are also thenable.

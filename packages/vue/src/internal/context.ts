@@ -19,8 +19,12 @@ export class MissingContextError extends Error {
   }
 }
 
+export function useOptionalOpenFeatureContext(): ComputedRef<OpenFeatureContext> | undefined {
+  return inject(OPEN_FEATURE_CONTEXT_KEY, undefined);
+}
+
 export function useOpenFeatureContext(): ComputedRef<OpenFeatureContext> {
-  const context = inject(OPEN_FEATURE_CONTEXT_KEY, undefined);
+  const context = useOptionalOpenFeatureContext();
 
   if (!context) {
     throw new MissingContextError('No OpenFeature context available');

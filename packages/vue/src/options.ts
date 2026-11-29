@@ -1,6 +1,7 @@
-import type { FlagEvaluationOptions } from '@openfeature/web-sdk';
+import type { Client, FlagEvaluationOptions } from '@openfeature/web-sdk';
 
 export type VueFlagEvaluationOptions = FlagEvaluationOptions & {
+  client?: Client;
   updateOnConfigurationChanged?: boolean;
   updateOnContextChanged?: boolean;
 };

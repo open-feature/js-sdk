@@ -16,17 +16,16 @@ import type {
 import { DefaultLogger, GeneralError, MapHookData, ProviderFatalError } from '@openfeature/core';
 import { OpenFeature, ProviderEvents, ProviderStatus, StandardResolutionReasons } from '@openfeature/web-sdk';
 import type { MaybeRefOrGetter } from 'vue';
-import { computed, onScopeDispose, shallowRef, toValue, watch, watchEffect } from 'vue';
+import { computed, getCurrentScope, onScopeDispose, shallowRef, toValue, watch, watchEffect } from 'vue';
 import type { AwaitableRef } from '../internal/awaitable-ref';
 import { isEqual } from '../internal/is-equal';
 import { makeAwaitableRef } from '../internal/make-awaitable-ref';
 import { shouldWaitForProvider, waitForProviderReady } from '../internal/wait-for-provider-ready';
 import type { NormalizedOptions, VueFlagEvaluationOptions } from '../options';
 import { DEFAULT_OPTIONS, normalizeOptions } from '../options';
-import { useClientRef } from '../provider/use-open-feature-client';
 import { createFlagQuery } from '../query/create-flag-query';
 import type { AwaitableFlagQuery } from '../query/query';
-import { useOpenFeatureContext } from '../internal/context';
+import { MissingContextError, useOptionalOpenFeatureContext } from '../internal/context';
 
 type EvaluationResolver<T extends FlagValue> = (
   client: Client,
@@ -175,16 +174,26 @@ function useFlagDetailsInternal<T extends FlagValue>(
   flagValueType: MaybeRefOrGetter<FlagValueType>,
   options?: MaybeRefOrGetter<VueFlagEvaluationOptions>,
 ): UseFlagDetailsResult<T> {
-  const clientRef = useClientRef();
-  const context = useOpenFeatureContext();
+  const setupOptions = toValue(options);
+  const context = setupOptions?.client ? undefined : useOptionalOpenFeatureContext();
+  const resolveClient = (): Client => {
+    const client = toValue(options)?.client ?? context?.value.client;
+
+    if (!client) {
+      throw new MissingContextError('No OpenFeature client available');
+    }
+
+    return client;
+  };
+  const clientRef = computed(() => resolveClient());
   const readInputs = (): EvaluationInputs<T> => {
-    const providerOptions = context.value.options;
+    const providerOptions: VueFlagEvaluationOptions = context?.value.options ?? {};
     const evaluationOptions = toValue(options);
     const hooks = [...(providerOptions.hooks ?? []), ...(evaluationOptions?.hooks ?? [])];
     const hookHints = evaluationOptions?.hookHints ?? providerOptions.hookHints;
 
     return {
-      client: clientRef.value,
+      client: resolveClient(),
       flagKey: toValue(flagKey),
       defaultValue: toValue(defaultValue),
       resolver: toValue(resolver),
@@ -207,13 +216,15 @@ function useFlagDetailsInternal<T extends FlagValue>(
   let currentSettled: Promise<EvaluationDetails<T>> | undefined;
   let disposed = false;
 
-  onScopeDispose(() => {
-    disposed = true;
-    readinessGeneration++;
-    activeController?.abort();
-    cancelReadiness?.();
-    cancelReadiness = undefined;
-  });
+  if (getCurrentScope()) {
+    onScopeDispose(() => {
+      disposed = true;
+      readinessGeneration++;
+      activeController?.abort();
+      cancelReadiness?.();
+      cancelReadiness = undefined;
+    });
+  }
 
   const setDetails = (updatedDetails: EvaluationDetails<T>) => {
     if (!isEqual(updatedDetails, latestDetails)) {

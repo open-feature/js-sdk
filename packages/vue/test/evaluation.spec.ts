@@ -20,7 +20,7 @@ import {
   useStringFlagDetails,
   useStringFlagValue,
 } from '../src';
-import { DelayedProvider, mountComposableInProvider } from './utils';
+import { DelayedProvider, mountComposable, mountComposableInProvider } from './utils';
 
 type TestAwaitable = { readonly value: unknown } & PromiseLike<unknown>;
 
@@ -187,6 +187,42 @@ describe('evaluation composables', () => {
     expect(result.isAuthoritative).toBe(true);
     expect(await result).toMatchObject({ value: 'hello', variant: 'greeting' });
     wrapper.unmount();
+  });
+
+  it('evaluates with an explicit client outside a provider', async () => {
+    const domain = 'evaluation-explicit-client';
+    await OpenFeature.setProviderAndWait(domain, new TypedInMemoryProvider(FLAG_CONFIG));
+    const client = OpenFeature.getClient(domain);
+    const { result, wrapper } = mountComposable(() => useFlag('string', 'default', { client }));
+
+    expect(result.value).toBe('hello');
+    expect(result.details.flagKey).toBe('string');
+    expect(await result).toMatchObject({ value: 'hello', variant: 'greeting' });
+    wrapper.unmount();
+  });
+
+  it('evaluates details with an explicit client outside a provider', async () => {
+    const domain = 'evaluation-explicit-client-details';
+    await OpenFeature.setProviderAndWait(domain, new TypedInMemoryProvider(FLAG_CONFIG));
+    const client = OpenFeature.getClient(domain);
+    const { result, wrapper } = mountComposable(() => useStringFlagDetails('string', 'default', { client }));
+
+    expect(result.value.value).toBe('hello');
+    expect(await result).toMatchObject({ value: 'hello', variant: 'greeting' });
+    wrapper.unmount();
+  });
+
+  it('evaluates outside an effect scope when a client is given', async () => {
+    const domain = 'evaluation-explicit-client-no-scope';
+    await OpenFeature.setProviderAndWait(domain, new TypedInMemoryProvider(FLAG_CONFIG));
+    const client = OpenFeature.getClient(domain);
+    const consoleWarn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    const result = useStringFlagValue('string', 'default', { client });
+
+    expect(result.value).toBe('hello');
+    expect(consoleWarn).not.toHaveBeenCalledWith(expect.stringContaining('onScopeDispose'));
+    consoleWarn.mockRestore();
   });
 
   it('exposes then without making it enumerable', async () => {
