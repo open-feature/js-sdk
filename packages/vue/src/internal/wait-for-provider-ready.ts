@@ -1,11 +1,13 @@
 import type { Client } from '@openfeature/web-sdk';
-import { NOOP_PROVIDER, OpenFeature, ProviderEvents, ProviderStatus } from '@openfeature/web-sdk';
+import { NOOP_PROVIDER, ProviderEvents, ProviderStatus } from '@openfeature/web-sdk';
 
 export function shouldWaitForProvider(client: Client): boolean {
   const status = client.providerStatus;
-  const provider = OpenFeature.getProvider(client.metadata.domain);
 
-  return provider !== NOOP_PROVIDER && (status === ProviderStatus.NOT_READY || status === ProviderStatus.RECONCILING);
+  return (
+    client.metadata.providerMetadata !== NOOP_PROVIDER.metadata &&
+    (status === ProviderStatus.NOT_READY || status === ProviderStatus.RECONCILING)
+  );
 }
 
 export function waitForProviderReady<T>(

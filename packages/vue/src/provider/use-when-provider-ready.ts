@@ -32,21 +32,23 @@ export function useWhenProviderReady(): AwaitableRef<boolean> {
       return generation;
     }
 
-    currentSettled = waitForProviderReady(
+    const settled = waitForProviderReady(
       client,
       () => status.value === ProviderStatus.READY,
       () => false,
       (cleanup) => {
         cancelReadiness = cleanup;
       },
-    )
-      .catch(() => false)
-      .then((value) => {
+    ).catch(() => false);
+    currentSettled = new Promise<boolean>((resolve) => {
+      settled.then((value) => {
         if (generation === readinessGeneration) {
           currentSettled = undefined;
         }
-        return value;
+
+        resolve(value);
       });
+    });
 
     return generation;
   };

@@ -306,17 +306,17 @@ function useFlagDetailsInternal<T extends FlagValue>(
       (cleanup) => {
         cancelReadiness = cleanup;
       },
-    );
-    currentSettled = readiness
-      .catch(() => latestDetails)
-      .then((resolvedDetails) => {
+    ).catch(() => latestDetails);
+    currentSettled = new Promise<EvaluationDetails<T>>((resolve) => {
+      readiness.then((resolvedDetails) => {
         if (!disposed && generation === readinessGeneration) {
           setDetails(resolvedDetails);
           currentSettled = undefined;
         }
 
-        return resolvedDetails;
+        resolve(resolvedDetails);
       });
+    });
 
     return generation;
   };
