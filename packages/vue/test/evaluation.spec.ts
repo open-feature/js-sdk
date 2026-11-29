@@ -8,7 +8,7 @@ import {
   TypedInMemoryProvider,
 } from '@openfeature/web-sdk';
 import { flushPromises } from '@vue/test-utils';
-import { computed, isReactive, isRef, nextTick, ref, shallowRef } from 'vue';
+import { computed, isReactive, isReadonly, isRef, nextTick, ref, shallowRef } from 'vue';
 import {
   useBooleanFlagDetails,
   useBooleanFlagValue,
@@ -123,6 +123,16 @@ describe('evaluation composables', () => {
       reason: StandardResolutionReasons.STATIC,
     });
     expect(await result).toMatchObject({ flagKey, value: expected });
+    wrapper.unmount();
+  });
+
+  it('returns flag details as a readonly computed', async () => {
+    const domain = 'details-computed';
+    await OpenFeature.setProviderAndWait(domain, new TypedInMemoryProvider(FLAG_CONFIG));
+    const { result, wrapper } = mountComposableInProvider(() => useStringFlagDetails('string', 'default'), { domain });
+
+    expect(isReadonly(result)).toBe(true);
+    expect(result.value.value).toBe('hello');
     wrapper.unmount();
   });
 

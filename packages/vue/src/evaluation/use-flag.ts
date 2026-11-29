@@ -355,7 +355,13 @@ function useFlagDetailsInternal<T extends FlagValue>(
     return currentSettled ?? Promise.resolve(latestDetails);
   };
 
-  return { details: makeAwaitableRef(details, getSettled), getSettled };
+  return {
+    details: makeAwaitableRef(
+      computed(() => details.value),
+      getSettled,
+    ),
+    getSettled,
+  };
 }
 
 function useFlagValueInternal<T extends FlagValue>(

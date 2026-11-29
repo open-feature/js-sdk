@@ -121,6 +121,7 @@ Call composables synchronously during component `setup()`.
 ### Values and details
 
 Value composables return refs.
+Details composables return readonly computed refs, so Pinia setup stores treat them as getters instead of state.
 Templates unwrap top-level refs automatically, while script code uses `.value`.
 
 ```vue
