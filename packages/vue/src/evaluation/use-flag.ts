@@ -16,7 +16,16 @@ import type {
 import { DefaultLogger, GeneralError, MapHookData, ProviderFatalError } from '@openfeature/core';
 import { OpenFeature, ProviderEvents, ProviderStatus, StandardResolutionReasons } from '@openfeature/web-sdk';
 import type { MaybeRefOrGetter } from 'vue';
-import { computed, getCurrentScope, onScopeDispose, shallowRef, toValue, watch, watchEffect } from 'vue';
+import {
+  computed,
+  getCurrentInstance,
+  getCurrentScope,
+  onScopeDispose,
+  shallowRef,
+  toValue,
+  watch,
+  watchEffect,
+} from 'vue';
 import type { AwaitableRef } from '../internal/awaitable-ref';
 import { isEqual } from '../internal/is-equal';
 import { makeAwaitableRef } from '../internal/make-awaitable-ref';
@@ -174,8 +183,7 @@ function useFlagDetailsInternal<T extends FlagValue>(
   flagValueType: MaybeRefOrGetter<FlagValueType>,
   options?: MaybeRefOrGetter<VueFlagEvaluationOptions>,
 ): UseFlagDetailsResult<T> {
-  const setupOptions = toValue(options);
-  const context = setupOptions?.client ? undefined : useOptionalOpenFeatureContext();
+  const context = getCurrentInstance() ? useOptionalOpenFeatureContext() : undefined;
   const resolveClient = (): Client => {
     const client = toValue(options)?.client ?? context?.value.client;
 
@@ -210,6 +218,7 @@ function useFlagDetailsInternal<T extends FlagValue>(
   let latestInputs = readInputs();
   let latestDetails = evaluateInputs(latestInputs);
   const details = shallowRef(latestDetails);
+  let evaluationVersion = 0;
   let activeController: AbortController | undefined;
   let cancelReadiness: (() => void) | undefined;
   let readinessGeneration = 0;
@@ -230,6 +239,7 @@ function useFlagDetailsInternal<T extends FlagValue>(
     if (!isEqual(updatedDetails, latestDetails)) {
       latestDetails = updatedDetails;
       details.value = updatedDetails;
+      evaluationVersion++;
     }
   };
   const updateEvaluation = () => setDetails(evaluateInputs(latestInputs));
@@ -306,10 +316,14 @@ function useFlagDetailsInternal<T extends FlagValue>(
       return generation;
     }
 
+    let readyDetails: EvaluationDetails<T> | undefined;
+    let readyEvaluationVersion = evaluationVersion;
     const readiness = waitForProviderReady(
       client,
       () => {
         updateEvaluation();
+        readyDetails = latestDetails;
+        readyEvaluationVersion = evaluationVersion;
         return latestDetails;
       },
       (message) =>
@@ -321,7 +335,12 @@ function useFlagDetailsInternal<T extends FlagValue>(
     currentSettled = new Promise<EvaluationDetails<T>>((resolve) => {
       readiness.then((resolvedDetails) => {
         if (!disposed && generation === readinessGeneration) {
-          setDetails(resolvedDetails);
+          const staleReadyValue = resolvedDetails === readyDetails && readyEvaluationVersion !== evaluationVersion;
+
+          if (!staleReadyValue) {
+            setDetails(resolvedDetails);
+          }
+
           currentSettled = undefined;
         }
 

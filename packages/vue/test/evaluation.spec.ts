@@ -20,6 +20,7 @@ import {
   useStringFlagDetails,
   useStringFlagValue,
 } from '../src';
+import type { VueFlagEvaluationOptions } from '../src';
 import { DelayedProvider, mountComposable, mountComposableInProvider } from './utils';
 
 type TestAwaitable = { readonly value: unknown } & PromiseLike<unknown>;
@@ -233,6 +234,29 @@ describe('evaluation composables', () => {
     expect(result.value).toBe('hello');
     expect(consoleWarn).not.toHaveBeenCalledWith(expect.stringContaining('onScopeDispose'));
     consoleWarn.mockRestore();
+  });
+
+  it('falls back to the injected client when a reactive override is removed', async () => {
+    const injectedDomain = 'evaluation-override-fallback';
+    const overrideDomain = 'evaluation-override-fallback-client';
+    await OpenFeature.setProviderAndWait(injectedDomain, new TypedInMemoryProvider(FLAG_CONFIG));
+    await OpenFeature.setProviderAndWait(
+      overrideDomain,
+      new TypedInMemoryProvider({
+        string: { disabled: false, variants: { override: 'override' }, defaultVariant: 'override' },
+      }),
+    );
+    const override = OpenFeature.getClient(overrideDomain);
+    const options = shallowRef<VueFlagEvaluationOptions>({ client: override });
+    const { result, wrapper } = mountComposableInProvider(() => useStringFlagValue('string', 'default', options), {
+      domain: injectedDomain,
+    });
+
+    expect(result.value).toBe('override');
+    options.value = {};
+    await nextTick();
+    expect(result.value).toBe('hello');
+    wrapper.unmount();
   });
 
   it('exposes then without making it enumerable', async () => {
