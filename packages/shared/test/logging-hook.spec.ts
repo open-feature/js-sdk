@@ -1,4 +1,4 @@
-import type { BeforeHookContext, EvaluationDetails, HookContext, Logger } from '../src';
+import type { BeforeHookContext, EvaluationContext, EvaluationDetails, HookContext, Logger } from '../src';
 import { ErrorCode, FlagNotFoundError, LoggingHook, MapHookData, StandardResolutionReasons } from '../src';
 
 function createLoggerMock(): jest.Mocked<Logger> {
@@ -116,15 +116,64 @@ describe('LoggingHook', () => {
     });
   });
 
+  it('falls back to String when the evaluation context is not JSON-serializable', () => {
+    const logger = createLoggerMock();
+    const hook = new LoggingHook({ includeEvaluationContext: true });
+    const context = createHookContext(logger);
+    const circularContext = { targetingKey: 'user-1' } as EvaluationContext;
+    (circularContext as Record<string, unknown>).self = circularContext;
+    const circularHookContext = { ...context, context: circularContext };
+
+    hook.before(circularHookContext);
+
+    expect(logger.debug).toHaveBeenCalledWith('Flag evaluation before stage', {
+      stage: 'before',
+      domain: 'test-domain',
+      provider_name: 'test-provider',
+      flag_key: 'test-flag',
+      default_value: false,
+      evaluation_context: String(circularContext),
+    });
+  });
+
+  it('stringifies thrown non-Error values and omits error_code', () => {
+    const logger = createLoggerMock();
+    const hook = new LoggingHook();
+    const context: Readonly<HookContext> = createHookContext(logger);
+
+    hook.error(context, 'boom');
+
+    expect(logger.error).toHaveBeenCalledWith('Flag evaluation error stage', {
+      stage: 'error',
+      domain: 'test-domain',
+      provider_name: 'test-provider',
+      flag_key: 'test-flag',
+      default_value: false,
+      error_code: undefined,
+      error_message: 'boom',
+    });
+  });
+
   it('uses custom logger override when provided', () => {
     const contextLogger = createLoggerMock();
     const customLogger = createLoggerMock();
     const hook = new LoggingHook({ logger: customLogger });
     const context = createHookContext(contextLogger);
+    const details: EvaluationDetails<boolean> = {
+      flagKey: 'test-flag',
+      value: true,
+      variant: 'on',
+      reason: StandardResolutionReasons.TARGETING_MATCH,
+      flagMetadata: {},
+    };
 
     hook.before(context);
+    hook.after(context, details);
+    hook.error(context, new Error('boom'));
 
-    expect(customLogger.debug).toHaveBeenCalledTimes(1);
+    expect(customLogger.debug).toHaveBeenCalledTimes(2);
+    expect(customLogger.error).toHaveBeenCalledTimes(1);
     expect(contextLogger.debug).not.toHaveBeenCalled();
+    expect(contextLogger.error).not.toHaveBeenCalled();
   });
 });
