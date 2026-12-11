@@ -355,6 +355,30 @@ describe('FeatureFlagService', () => {
     });
   });
 
+  describe('provider changes', () => {
+    it('should update when a domain provider is set after subscribing', async () => {
+      const domain = 'late-domain';
+      const flagConfig = (value: boolean) => ({
+        [FLAG_KEY]: { variants: { only: value }, defaultVariant: 'only' as const, disabled: false },
+      });
+      await createTestingModule();
+      service = TestBed.inject(FeatureFlagService);
+
+      const values: boolean[] = [];
+      const details$ = service.getBooleanDetails(FLAG_KEY, false, domain);
+      const subscription = details$.subscribe((details) => values.push(details.value));
+      // no provider is bound to the domain yet, so its client uses the ready default provider
+      expect(values).toEqual([true]);
+
+      await OpenFeature.setProviderAndWait(domain, new TestingProvider(flagConfig(false), 1));
+      expect(values).toEqual([true, false]);
+
+      subscription.unsubscribe();
+      await OpenFeature.setProviderAndWait(domain, new TestingProvider(flagConfig(true), 1));
+      expect(values).toEqual([true, false]);
+    });
+  });
+
   describe('error handling', () => {
     it('should handle provider errors gracefully', async () => {
       class ErrorProvider extends TestingProvider {
