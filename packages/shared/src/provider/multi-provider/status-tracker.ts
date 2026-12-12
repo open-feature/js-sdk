@@ -1,3 +1,4 @@
+import { ErrorCode } from '../../evaluation';
 import type { EventDetails, ProviderEventEmitter, AnyProviderEvent } from '../../events';
 import type { RegisteredProvider } from './types';
 
@@ -46,7 +47,8 @@ export class StatusTracker<
   wrapEventHandler(providerEntry: RegisteredProvider<TProvider>) {
     const provider = providerEntry.provider;
     provider.events?.addHandler(this.eventEnum.Error, (details?: EventDetails) => {
-      this.changeProviderStatus(providerEntry.name, this.statusEnum.ERROR, details);
+      const status = details?.errorCode === ErrorCode.PROVIDER_FATAL ? this.statusEnum.FATAL : this.statusEnum.ERROR;
+      this.changeProviderStatus(providerEntry.name, status, details);
     });
 
     provider.events?.addHandler(this.eventEnum.Stale, (details?: EventDetails) => {
