@@ -1,6 +1,6 @@
 import EventEmitter from 'events';
 import type { AnyProviderEvent } from '../src';
-import { GenericEventEmitter, ClientProviderEvents, ClientProviderStatus } from '../src';
+import { GenericEventEmitter, ClientProviderEvents, ClientProviderStatus, ErrorCode } from '../src';
 import { StatusTracker } from '../src/provider/multi-provider/status-tracker';
 import type { RegisteredProvider } from '../src/provider/multi-provider/types';
 
@@ -63,6 +63,25 @@ describe('StatusTracker', () => {
 
       expect(errorHandler).toHaveBeenCalledTimes(1);
       expect(statusTracker.providerStatus('test-provider')).toBe(ClientProviderStatus.ERROR);
+    });
+
+    it('should set FATAL status when an Error event carries PROVIDER_FATAL', async () => {
+      const providerEvents = new TestEventEmitter();
+      const providerEntry: RegisteredProvider<MockProvider> = {
+        name: 'test-provider',
+        provider: { events: providerEvents },
+      };
+
+      const errorHandler = jest.fn();
+      multiProviderEvents.addHandler(ClientProviderEvents.Error, errorHandler);
+
+      statusTracker.wrapEventHandler(providerEntry);
+      providerEvents.emit(ClientProviderEvents.Error, { message: 'fatal', errorCode: ErrorCode.PROVIDER_FATAL });
+
+      await wait();
+
+      expect(errorHandler).toHaveBeenCalledTimes(1);
+      expect(statusTracker.providerStatus('test-provider')).toBe(ClientProviderStatus.FATAL);
     });
 
     it('should forward Stale event and update provider status', async () => {
