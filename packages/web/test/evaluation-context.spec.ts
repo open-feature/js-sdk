@@ -195,7 +195,7 @@ describe('Evaluation Context', () => {
     });
   });
 
-  describe('Conditional Requirement 3.2.4.1, 3.2.4.2', () => {
+  describe('Conditional Requirement 3.2.4.1', () => {
     describe('when the global evaluation context is set, the on context changed handler MUST run', () => {
       it('on all registered providers', async () => {
         // Set initial context

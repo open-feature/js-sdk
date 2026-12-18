@@ -131,7 +131,7 @@ describe('Hooks', () => {
     });
   });
 
-  describe('Conditional Requirement 4.1.4.1', () => {
+  describe('evaluationContext immutability in hooks', () => {
     describe('after', () => {
       it('evaluationContext must be immutable', (done) => {
         client.getBooleanValue(FLAG_KEY, false, {
