@@ -41,7 +41,7 @@ describe('Evaluation Context', () => {
     jest.clearAllMocks();
   });
 
-  describe('Requirement 3.2.2', () => {
+  describe('Conditional Requirement 3.2.2.1, 3.2.2.3, 3.2.2.4', () => {
     it('the API MUST have a method for setting the global evaluation context', async () => {
       const context: EvaluationContext = { property1: false };
       await OpenFeature.setContext(context);
@@ -195,7 +195,7 @@ describe('Evaluation Context', () => {
     });
   });
 
-  describe('Requirement 3.2.4', () => {
+  describe('Conditional Requirement 3.2.4.1, 3.2.4.2', () => {
     describe('when the global evaluation context is set, the on context changed handler MUST run', () => {
       it('on all registered providers', async () => {
         // Set initial context
