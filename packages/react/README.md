@@ -59,6 +59,7 @@ In addition to the feature provided by the [web sdk](https://openfeature.dev/doc
     - [Tracking](#tracking)
     - [Observability Considerations](#observability-considerations)
   - [Testing](#testing)
+    - [End-to-end testing with Playwright](#end-to-end-testing-with-playwright)
 - [FAQ and troubleshooting](#faq-and-troubleshooting)
 - [Resources](#resources)
 
@@ -463,6 +464,12 @@ class MyTestProvider implements Partial<Provider> {
   <MyComponent />
 </OpenFeatureTestProvider>,
 ```
+
+#### End-to-end testing with Playwright
+
+The [React and Playwright example](https://github.com/open-feature/js-sdk/tree/main/packages/react/examples/playwright)
+uses a `TypedInMemoryProvider` to set a boolean flag before rendering the app. Each browser test selects a flag state
+and checks that the expected UI appears.
 
 ## FAQ and troubleshooting
 
