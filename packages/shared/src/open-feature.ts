@@ -335,16 +335,22 @@ export abstract class OpenFeatureCommonAPI<
     this._clientEvents.set(domain, newEmitter);
 
     const clientProvider = this.getProviderForClient(domain);
-    Object.values<AllProviderEvents>(AllProviderEvents).forEach((eventType) =>
-      clientProvider.events?.addHandler(eventType, async (details) => {
-        newEmitter.emit(eventType, {
-          ...details,
-          clientName: domain,
-          domain,
-          providerName: clientProvider.metadata.name,
-        });
-      }),
+    const handlers = Object.values<AllProviderEvents>(AllProviderEvents).map<[AllProviderEvents, EventHandler]>(
+      (eventType) => [
+        eventType,
+        async (details) => {
+          newEmitter.emit(eventType, {
+            ...details,
+            clientName: domain,
+            domain,
+            providerName: clientProvider.metadata.name,
+          });
+        },
+      ],
     );
+    handlers.forEach((eventHandler) => clientProvider.events?.addHandler(...eventHandler));
+    // track the handlers, so they are removed from this provider when the domain is bound to another one
+    this._clientEventHandlers.set(domain, [...(this._clientEventHandlers.get(domain) ?? []), ...handlers]);
 
     return newEmitter;
   }
