@@ -609,7 +609,7 @@ describe('Events', () => {
     });
   });
 
-  describe('Requirement 5.3.4.1', () => {
+  describe('Conditional Requirement 5.3.4.1', () => {
     describe('API', () => {
       describe('provider has context changed handler', () => {
         it('Reconciling and ContextChanged are emitted', async () => {
@@ -696,7 +696,7 @@ describe('Events', () => {
     });
   });
 
-  describe('Requirement 5.3.4.2, 5.3.4.3', () => {
+  describe('Conditional Requirement 5.3.4.2, 5.3.4.3', () => {
     describe('API', () => {
       describe('context set for same client', () => {
         it("If the provider's `on context changed` function terminates normally, associated `PROVIDER_CONTEXT_CHANGED` handlers MUST run.", (done) => {

@@ -31,23 +31,25 @@ describe('OpenFeature', () => {
     });
   });
 
-  describe('Requirement 1.1.2', () => {
-    it('should equal previously set provider', () => {
-      const fakeProvider = { metadata: { name: 'test' } } as unknown as Provider;
-      OpenFeature.setProvider(fakeProvider);
-      expect(OpenFeature.providerMetadata === fakeProvider.metadata).toBeTruthy();
-    });
-
+  describe('provider registration', () => {
     describe('Requirement 1.1.2.1', () => {
-      it('should throw because the provider is not intended for the server', () => {
-        const provider = mockProvider({ runsOn: 'client' });
-        expect(() => OpenFeature.setProvider(provider)).toThrow(
-          "Provider 'mock-events-success' is intended for use on the client.",
-        );
+      it('should equal previously set provider', () => {
+        const fakeProvider = { metadata: { name: 'test' } } as unknown as Provider;
+        OpenFeature.setProvider(fakeProvider);
+        expect(OpenFeature.providerMetadata === fakeProvider.metadata).toBeTruthy();
       });
-      it('should succeed because the provider is intended for the server', () => {
-        const provider = mockProvider({ runsOn: 'server' });
-        expect(() => OpenFeature.setProvider(provider)).not.toThrow();
+
+      describe('paradigm enforcement', () => {
+        it('should throw because the provider is not intended for the server', () => {
+          const provider = mockProvider({ runsOn: 'client' });
+          expect(() => OpenFeature.setProvider(provider)).toThrow(
+            "Provider 'mock-events-success' is intended for use on the client.",
+          );
+        });
+        it('should succeed because the provider is intended for the server', () => {
+          const provider = mockProvider({ runsOn: 'server' });
+          expect(() => OpenFeature.setProvider(provider)).not.toThrow();
+        });
       });
     });
 
