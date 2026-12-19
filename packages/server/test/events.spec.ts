@@ -598,4 +598,129 @@ describe('Events', () => {
       expect(client.providerStatus).toEqual(ProviderStatus.ERROR);
     });
   });
+
+  describe('Provider lifecycle event ownership', () => {
+    it('opted-in provider owns READY/ERROR without duplicate synthetic events or status overwrite', async () => {
+      const readySpy = jest.fn();
+      const errorSpy = jest.fn();
+
+      const provider: Provider = {
+        metadata: { name: 'owned-server' },
+        runsOn: 'server',
+        emitsLifecycleEvents: true,
+        events: new OpenFeatureEventEmitter(),
+        async initialize() {
+          this.events?.emit(ProviderEvents.Ready);
+          this.events?.emit(ProviderEvents.Error, { errorCode: 'PROVIDER_FATAL', message: 'fatal' });
+        },
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'a' }),
+        resolveNumberEvaluation: async () => ({ value: 1 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const client = OpenFeature.getClient(domain);
+      client.addHandler(ProviderEvents.Ready, readySpy);
+      client.addHandler(ProviderEvents.Error, errorSpy);
+
+      await OpenFeature.setProviderAndWait(domain, provider);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(readySpy).toHaveBeenCalledTimes(1);
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(client.providerStatus).toEqual(ProviderStatus.FATAL);
+    });
+
+    it('opted-in provider that returns without emitting READY remains NOT_READY', async () => {
+      const readySpy = jest.fn();
+      const provider: Provider = {
+        metadata: { name: 'owned-no-ready' },
+        runsOn: 'server',
+        emitsLifecycleEvents: true,
+        events: new OpenFeatureEventEmitter(),
+        async initialize() {
+          // intentionally omits READY
+        },
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'a' }),
+        resolveNumberEvaluation: async () => ({ value: 1 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const client = OpenFeature.getClient(domain);
+      client.addHandler(ProviderEvents.Ready, readySpy);
+
+      await OpenFeature.setProviderAndWait(domain, provider);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(readySpy).not.toHaveBeenCalled();
+      expect(client.providerStatus).toEqual(ProviderStatus.NOT_READY);
+    });
+
+    it('opted-in provider throwing after emitting ERROR does not emit a duplicate synthetic ERROR', async () => {
+      const errorSpy = jest.fn();
+      const provider: Provider = {
+        metadata: { name: 'owned-error-reject' },
+        runsOn: 'server',
+        emitsLifecycleEvents: true,
+        events: new OpenFeatureEventEmitter(),
+        async initialize() {
+          this.events?.emit(ProviderEvents.Error, { errorCode: 'PROVIDER_FATAL', message: 'fatal' });
+          throw new Error('boom');
+        },
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'a' }),
+        resolveNumberEvaluation: async () => ({ value: 1 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const client = OpenFeature.getClient(domain);
+      client.addHandler(ProviderEvents.Error, errorSpy);
+
+      await expect(OpenFeature.setProviderAndWait(domain, provider)).rejects.toThrow('boom');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(client.providerStatus).toEqual(ProviderStatus.FATAL);
+    });
+
+    it('logs deprecation warning for legacy provider with initialize() but falls back to synthetic READY', async () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const provider = new MockProvider();
+        await OpenFeature.setProviderAndWait(domain, provider);
+        const client = OpenFeature.getClient(domain);
+
+        expect(client.providerStatus).toEqual(ProviderStatus.READY);
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('deprecated SDK-synthesized lifecycle events'));
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('InMemoryProvider opts in and subclasses overriding initialize() without opt-in keep legacy synthesis', async () => {
+      const { InMemoryProvider } = await import('../src');
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const mem = new InMemoryProvider();
+        expect(mem.emitsLifecycleEvents).toBe(true);
+        await OpenFeature.setProviderAndWait(domain, mem);
+        expect(OpenFeature.getClient(domain).providerStatus).toEqual(ProviderStatus.READY);
+        expect(warnSpy).not.toHaveBeenCalled();
+
+        class LegacyInMemorySubclass extends InMemoryProvider {
+          override async initialize(): Promise<void> {
+            // legacy override without emitsLifecycleEvents opt-in
+          }
+        }
+        const sub = new LegacyInMemorySubclass();
+        expect(sub.emitsLifecycleEvents).toBe(false);
+        await OpenFeature.setProviderAndWait(domain + '-sub', sub);
+        expect(OpenFeature.getClient(domain + '-sub').providerStatus).toEqual(ProviderStatus.READY);
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+  });
 });

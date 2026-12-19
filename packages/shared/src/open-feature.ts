@@ -27,27 +27,47 @@ type AnyProviderStatus = ClientProviderStatus | ServerProviderStatus;
  */
 export class ProviderWrapper<P extends CommonProvider<AnyProviderStatus>, S extends AnyProviderStatus> {
   private _pendingContextChanges = 0;
+  private readonly _statusListeners: [AllProviderEvents, EventHandler][] = [];
 
   constructor(
     private _provider: P,
     private _status: S,
     _statusEnumType: typeof ClientProviderStatus | typeof ServerProviderStatus,
   ) {
+    const addStatusListener = (event: AllProviderEvents, handler: EventHandler) => {
+      this._statusListeners.push([event, handler]);
+      _provider.events?.addHandler(event, handler);
+    };
+
     // update the providers status with events
-    _provider.events?.addHandler(AllProviderEvents.Ready, () => {
+    addStatusListener(AllProviderEvents.Ready, () => {
       // These casts are due to the face we don't "know" what status enum we are dealing with here (client or server).
       // We could abstract this an implement it in the client/server libs to fix this, but the value is low.
       this._status = _statusEnumType.READY as S;
     });
-    _provider.events?.addHandler(AllProviderEvents.Stale, () => {
+    addStatusListener(AllProviderEvents.Stale, () => {
       this._status = _statusEnumType.STALE as S;
     });
-    _provider.events?.addHandler(AllProviderEvents.Error, (details) => {
+    addStatusListener(AllProviderEvents.Error, (details) => {
       if (details?.errorCode === ErrorCode.PROVIDER_FATAL) {
         this._status = _statusEnumType.FATAL as S;
       } else {
         this._status = _statusEnumType.ERROR as S;
       }
+    });
+    addStatusListener(AllProviderEvents.ContextChanged, () => {
+      this._status = _statusEnumType.READY as S;
+    });
+    if ('RECONCILING' in _statusEnumType) {
+      addStatusListener(AllProviderEvents.Reconciling, () => {
+        this._status = _statusEnumType.RECONCILING as S;
+      });
+    }
+  }
+
+  detachStatusListeners(): void {
+    this._statusListeners.forEach(([event, handler]) => {
+      this._provider.events?.removeHandler(event, handler);
     });
   }
 
@@ -217,6 +237,15 @@ export abstract class OpenFeatureCommonAPI<
     contextOrUndefined?: EvaluationContext,
   ): this;
 
+  protected ownsLifecycleEvents(provider: P): boolean {
+    return provider.emitsLifecycleEvents === true;
+  }
+
+  private isWrapperActive(wrapper: ProviderWrapper<P, AnyProviderStatus>, domain?: string): boolean {
+    const activeWrapper = domain ? this._domainScopedProviders.get(domain) : this._defaultProvider;
+    return activeWrapper === wrapper;
+  }
+
   protected setAwaitableProvider(domainOrProvider?: string | P, providerOrUndefined?: P): Promise<void> | void {
     const domain = stringOrUndefined(domainOrProvider);
     const provider = objectOrUndefined<P>(domainOrProvider) ?? objectOrUndefined<P>(providerOrUndefined);
@@ -243,6 +272,8 @@ export abstract class OpenFeatureCommonAPI<
       throw new GeneralError(`Provider '${provider.metadata.name}' is intended for use on the ${provider.runsOn}.`);
     }
 
+    const alreadyRegistered = this.allProviders.includes(provider);
+    const oldWrapper = domain ? this._domainScopedProviders.get(domain) : this._defaultProvider;
     const emitters = this.getAssociatedEventEmitters(domain);
 
     let initializationPromise: Promise<void> | void = undefined;
@@ -252,12 +283,31 @@ export abstract class OpenFeatureCommonAPI<
       this._statusEnumType,
     );
 
+    if (domain) {
+      this._domainScopedProviders.set(domain, wrappedProvider);
+    } else {
+      this._defaultProvider = wrappedProvider;
+    }
+
+    oldWrapper?.detachStatusListeners();
+    this.transferListeners(oldProvider, provider, domain, emitters);
+
     // initialize the provider if it implements "initialize" and it's not already registered
-    if (typeof provider.initialize === 'function' && !this.allProviders.includes(provider)) {
+    if (typeof provider.initialize === 'function' && !alreadyRegistered) {
+      const ownsEvents = this.ownsLifecycleEvents(provider);
+      if (!ownsEvents) {
+        this._logger.warn(
+          `Provider '${providerName}' relies on deprecated SDK-synthesized lifecycle events; set emitsLifecycleEvents = true and emit PROVIDER_READY/PROVIDER_ERROR during initialize() instead.`,
+        );
+      }
+
       const initContext = domain ? (this._domainScopedContext.get(domain) ?? this._context) : this._context;
       initializationPromise = provider
         .initialize?.(initContext, domain)
         ?.then(() => {
+          if (ownsEvents || !this.isWrapperActive(wrappedProvider, domain)) {
+            return;
+          }
           wrappedProvider.status = this._statusEnumType.READY;
           // fetch the most recent event emitters, some may have been added during init
           this.getAssociatedEventEmitters(domain).forEach((emitter) => {
@@ -266,26 +316,28 @@ export abstract class OpenFeatureCommonAPI<
           this._apiEmitter?.emit(AllProviderEvents.Ready, { clientName: domain, domain, providerName });
         })
         ?.catch((error) => {
-          // if this is a fatal error, transition to FATAL status
-          if ((error as OpenFeatureError)?.code === ErrorCode.PROVIDER_FATAL) {
-            wrappedProvider.status = this._statusEnumType.FATAL;
-          } else {
-            wrappedProvider.status = this._statusEnumType.ERROR;
-          }
-          this.getAssociatedEventEmitters(domain).forEach((emitter) => {
-            emitter?.emit(AllProviderEvents.Error, {
+          if (!ownsEvents && this.isWrapperActive(wrappedProvider, domain)) {
+            // if this is a fatal error, transition to FATAL status
+            if ((error as OpenFeatureError)?.code === ErrorCode.PROVIDER_FATAL) {
+              wrappedProvider.status = this._statusEnumType.FATAL;
+            } else {
+              wrappedProvider.status = this._statusEnumType.ERROR;
+            }
+            this.getAssociatedEventEmitters(domain).forEach((emitter) => {
+              emitter?.emit(AllProviderEvents.Error, {
+                clientName: domain,
+                domain,
+                providerName,
+                message: error?.message,
+              });
+            });
+            this._apiEmitter?.emit(AllProviderEvents.Error, {
               clientName: domain,
               domain,
               providerName,
               message: error?.message,
             });
-          });
-          this._apiEmitter?.emit(AllProviderEvents.Error, {
-            clientName: domain,
-            domain,
-            providerName,
-            message: error?.message,
-          });
+          }
           // rethrow after emitting error events, so that public methods can control error handling
           throw error;
         });
@@ -296,14 +348,6 @@ export abstract class OpenFeatureCommonAPI<
       });
       this._apiEmitter?.emit(AllProviderEvents.Ready, { clientName: domain, domain, providerName });
     }
-
-    if (domain) {
-      this._domainScopedProviders.set(domain, wrappedProvider);
-    } else {
-      this._defaultProvider = wrappedProvider;
-    }
-
-    this.transferListeners(oldProvider, provider, domain, emitters);
 
     // Do not close a provider that is bound to any client
     if (!this.allProviders.includes(oldProvider)) {
@@ -423,6 +467,8 @@ export abstract class OpenFeatureCommonAPI<
     } catch (err) {
       this._logger.error('Unable to cleanly close providers. Resetting to the default configuration.');
     } finally {
+      this._defaultProvider.detachStatusListeners();
+      this._domainScopedProviders.forEach((wrapper) => wrapper.detachStatusListeners());
       this._domainScopedProviders.clear();
       this._defaultProvider = new ProviderWrapper<P, AnyProviderStatus>(
         defaultProvider,

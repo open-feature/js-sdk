@@ -881,4 +881,83 @@ describe('Events', () => {
       expect(client.providerStatus).toEqual(ProviderStatus.ERROR);
     });
   });
+
+  describe('Provider lifecycle event ownership', () => {
+    it('opted-in web provider owns READY, RECONCILING, CONTEXT_CHANGED, and ERROR events', async () => {
+      const readySpy = jest.fn();
+      const reconcilingSpy = jest.fn();
+      const contextChangedSpy = jest.fn();
+      const errorSpy = jest.fn();
+
+      const provider: Provider = {
+        metadata: { name: 'owned-web' },
+        runsOn: 'client',
+        emitsLifecycleEvents: true,
+        events: new OpenFeatureEventEmitter(),
+        async initialize() {
+          this.events?.emit(ProviderEvents.Ready);
+        },
+        async onContextChange() {
+          this.events?.emit(ProviderEvents.Reconciling);
+          expect(OpenFeature.getClient(domain).providerStatus).toEqual(ProviderStatus.RECONCILING);
+          this.events?.emit(ProviderEvents.ContextChanged);
+        },
+        resolveBooleanEvaluation: () => ({ value: true }),
+        resolveStringEvaluation: () => ({ value: 'a' }),
+        resolveNumberEvaluation: () => ({ value: 1 }),
+        resolveObjectEvaluation: <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const client = OpenFeature.getClient(domain);
+      client.addHandler(ProviderEvents.Ready, readySpy);
+      client.addHandler(ProviderEvents.Reconciling, reconcilingSpy);
+      client.addHandler(ProviderEvents.ContextChanged, contextChangedSpy);
+      client.addHandler(ProviderEvents.Error, errorSpy);
+
+      await OpenFeature.setProviderAndWait(domain, provider);
+      await OpenFeature.setContext(domain, { targetingKey: 'user-1' });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(readySpy).toHaveBeenCalledTimes(1);
+      expect(reconcilingSpy).toHaveBeenCalledTimes(1);
+      expect(contextChangedSpy).toHaveBeenCalledTimes(1);
+      expect(errorSpy).not.toHaveBeenCalled();
+      expect(client.providerStatus).toEqual(ProviderStatus.READY);
+    });
+
+    it('opted-in web provider emitting ERROR during onContextChange does not synthesize ContextChanged', async () => {
+      const contextChangedSpy = jest.fn();
+      const errorSpy = jest.fn();
+
+      const provider: Provider = {
+        metadata: { name: 'owned-web-ctx-error' },
+        runsOn: 'client',
+        emitsLifecycleEvents: true,
+        events: new OpenFeatureEventEmitter(),
+        async initialize() {
+          this.events?.emit(ProviderEvents.Ready);
+        },
+        async onContextChange() {
+          this.events?.emit(ProviderEvents.Reconciling);
+          this.events?.emit(ProviderEvents.Error, { message: 'reconcile failed' });
+        },
+        resolveBooleanEvaluation: () => ({ value: true }),
+        resolveStringEvaluation: () => ({ value: 'a' }),
+        resolveNumberEvaluation: () => ({ value: 1 }),
+        resolveObjectEvaluation: <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const client = OpenFeature.getClient(domain);
+      client.addHandler(ProviderEvents.ContextChanged, contextChangedSpy);
+      client.addHandler(ProviderEvents.Error, errorSpy);
+
+      await OpenFeature.setProviderAndWait(domain, provider);
+      await OpenFeature.setContext(domain, { targetingKey: 'user-2' });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(contextChangedSpy).not.toHaveBeenCalled();
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(client.providerStatus).toEqual(ProviderStatus.ERROR);
+    });
+  });
 });
