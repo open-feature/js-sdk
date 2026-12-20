@@ -379,7 +379,11 @@ export class OpenFeatureAPI
     // this should always be set according to the typings, but let's be defensive considering JS
     const providerName = wrapper.provider?.metadata?.name || 'unnamed-provider';
     const hasContextChangeHandler = typeof wrapper.provider.onContextChange === 'function';
-    const ownsEvents = hasContextChangeHandler && this.ownsLifecycleEvents(wrapper.provider);
+    const ownsEvents =
+      hasContextChangeHandler &&
+      (typeof this.ownsLifecycleEvents === 'function'
+        ? this.ownsLifecycleEvents(wrapper.provider)
+        : wrapper.provider.emitsLifecycleEvents === true);
 
     if (hasContextChangeHandler && !ownsEvents) {
       this._logger.warn(

@@ -40,7 +40,9 @@ export class InMemoryProvider implements Provider {
   }
 
   async initialize(): Promise<void> {
-    this.events.emit(ProviderEvents.Ready);
+    if (this.emitsLifecycleEvents) {
+      this.events.emit(ProviderEvents.Ready);
+    }
   }
 
   /**

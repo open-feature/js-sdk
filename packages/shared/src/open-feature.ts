@@ -246,6 +246,20 @@ export abstract class OpenFeatureCommonAPI<
     return activeWrapper === wrapper;
   }
 
+  private getExistingWrapper(provider: P): ProviderWrapper<P, AnyProviderStatus> | undefined {
+    if (this._defaultProvider.provider === provider) {
+      return this._defaultProvider;
+    }
+
+    for (const wrapper of this._domainScopedProviders.values()) {
+      if (wrapper.provider === provider) {
+        return wrapper;
+      }
+    }
+
+    return undefined;
+  }
+
   protected setAwaitableProvider(domainOrProvider?: string | P, providerOrUndefined?: P): Promise<void> | void {
     const domain = stringOrUndefined(domainOrProvider);
     const provider = objectOrUndefined<P>(domainOrProvider) ?? objectOrUndefined<P>(providerOrUndefined);
@@ -272,7 +286,8 @@ export abstract class OpenFeatureCommonAPI<
       throw new GeneralError(`Provider '${provider.metadata.name}' is intended for use on the ${provider.runsOn}.`);
     }
 
-    const alreadyRegistered = this.allProviders.includes(provider);
+    const existingWrapper = this.getExistingWrapper(provider);
+    const alreadyRegistered = existingWrapper !== undefined;
     const oldWrapper = domain ? this._domainScopedProviders.get(domain) : this._defaultProvider;
     const emitters = this.getAssociatedEventEmitters(domain);
 
@@ -301,46 +316,64 @@ export abstract class OpenFeatureCommonAPI<
         );
       }
 
-      const initContext = domain ? (this._domainScopedContext.get(domain) ?? this._context) : this._context;
-      initializationPromise = provider
-        .initialize?.(initContext, domain)
-        ?.then(() => {
-          if (ownsEvents || !this.isWrapperActive(wrappedProvider, domain)) {
-            return;
+      const recordInitError = (error: unknown) => {
+        if (!ownsEvents && this.isWrapperActive(wrappedProvider, domain)) {
+          // if this is a fatal error, transition to FATAL status
+          if ((error as OpenFeatureError)?.code === ErrorCode.PROVIDER_FATAL) {
+            wrappedProvider.status = this._statusEnumType.FATAL;
+          } else {
+            wrappedProvider.status = this._statusEnumType.ERROR;
           }
-          wrappedProvider.status = this._statusEnumType.READY;
-          // fetch the most recent event emitters, some may have been added during init
+          const message = (error as Error | undefined)?.message;
           this.getAssociatedEventEmitters(domain).forEach((emitter) => {
-            emitter?.emit(AllProviderEvents.Ready, { clientName: domain, domain, providerName });
-          });
-          this._apiEmitter?.emit(AllProviderEvents.Ready, { clientName: domain, domain, providerName });
-        })
-        ?.catch((error) => {
-          if (!ownsEvents && this.isWrapperActive(wrappedProvider, domain)) {
-            // if this is a fatal error, transition to FATAL status
-            if ((error as OpenFeatureError)?.code === ErrorCode.PROVIDER_FATAL) {
-              wrappedProvider.status = this._statusEnumType.FATAL;
-            } else {
-              wrappedProvider.status = this._statusEnumType.ERROR;
-            }
-            this.getAssociatedEventEmitters(domain).forEach((emitter) => {
-              emitter?.emit(AllProviderEvents.Error, {
-                clientName: domain,
-                domain,
-                providerName,
-                message: error?.message,
-              });
-            });
-            this._apiEmitter?.emit(AllProviderEvents.Error, {
+            emitter?.emit(AllProviderEvents.Error, {
               clientName: domain,
               domain,
               providerName,
-              message: error?.message,
+              message,
             });
-          }
-          // rethrow after emitting error events, so that public methods can control error handling
-          throw error;
+          });
+          this._apiEmitter?.emit(AllProviderEvents.Error, {
+            clientName: domain,
+            domain,
+            providerName,
+            message,
+          });
+        }
+      };
+
+      const initContext = domain ? (this._domainScopedContext.get(domain) ?? this._context) : this._context;
+      try {
+        initializationPromise = provider
+          .initialize(initContext, domain)
+          ?.then(() => {
+            if (ownsEvents || !this.isWrapperActive(wrappedProvider, domain)) {
+              return;
+            }
+            wrappedProvider.status = this._statusEnumType.READY;
+            // fetch the most recent event emitters, some may have been added during init
+            this.getAssociatedEventEmitters(domain).forEach((emitter) => {
+              emitter?.emit(AllProviderEvents.Ready, { clientName: domain, domain, providerName });
+            });
+            this._apiEmitter?.emit(AllProviderEvents.Ready, { clientName: domain, domain, providerName });
+          })
+          ?.catch((error) => {
+            recordInitError(error);
+            // rethrow after emitting error events, so that public methods can control error handling
+            throw error;
+          });
+      } catch (error) {
+        recordInitError(error);
+        initializationPromise = Promise.reject(error);
+      }
+    } else if (existingWrapper) {
+      wrappedProvider.status = existingWrapper.status;
+      if (existingWrapper.status === this._statusEnumType.READY) {
+        emitters.forEach((emitter) => {
+          emitter?.emit(AllProviderEvents.Ready, { clientName: domain, domain, providerName });
         });
+        this._apiEmitter?.emit(AllProviderEvents.Ready, { clientName: domain, domain, providerName });
+      }
     } else {
       wrappedProvider.status = this._statusEnumType.READY;
       emitters.forEach((emitter) => {
@@ -379,16 +412,21 @@ export abstract class OpenFeatureCommonAPI<
     this._clientEvents.set(domain, newEmitter);
 
     const clientProvider = this.getProviderForClient(domain);
-    Object.values<AllProviderEvents>(AllProviderEvents).forEach((eventType) =>
-      clientProvider.events?.addHandler(eventType, async (details) => {
-        newEmitter.emit(eventType, {
-          ...details,
-          clientName: domain,
-          domain,
-          providerName: clientProvider.metadata.name,
-        });
-      }),
+    const forwarders = Object.values<AllProviderEvents>(AllProviderEvents).map<[AllProviderEvents, EventHandler]>(
+      (eventType) => {
+        const handler: EventHandler = async (details) => {
+          newEmitter.emit(eventType, {
+            ...details,
+            clientName: domain,
+            domain,
+            providerName: clientProvider.metadata.name,
+          });
+        };
+        clientProvider.events?.addHandler(eventType, handler);
+        return [eventType, handler];
+      },
     );
+    this._clientEventHandlers.set(domain, [...(this._clientEventHandlers.get(domain) ?? []), ...forwarders]);
 
     return newEmitter;
   }

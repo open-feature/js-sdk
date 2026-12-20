@@ -36,12 +36,16 @@ export class InMemoryProvider implements Provider {
   get emitsLifecycleEvents(): boolean {
     return (
       !Object.prototype.hasOwnProperty.call(this, 'initialize') &&
-      Object.getPrototypeOf(this)?.initialize === InMemoryProvider.prototype.initialize
+      Object.getPrototypeOf(this)?.initialize === InMemoryProvider.prototype.initialize &&
+      !Object.prototype.hasOwnProperty.call(this, 'onContextChange') &&
+      typeof (this as Partial<Provider>).onContextChange !== 'function'
     );
   }
 
   async initialize(): Promise<void> {
-    this.events.emit(ProviderEvents.Ready);
+    if (this.emitsLifecycleEvents) {
+      this.events.emit(ProviderEvents.Ready);
+    }
   }
 
   /**

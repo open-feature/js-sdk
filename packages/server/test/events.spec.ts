@@ -710,14 +710,111 @@ describe('Events', () => {
 
         class LegacyInMemorySubclass extends InMemoryProvider {
           override async initialize(): Promise<void> {
-            // legacy override without emitsLifecycleEvents opt-in
+            await super.initialize();
           }
         }
         const sub = new LegacyInMemorySubclass();
+        const subReadySpy = jest.fn();
+        const subClient = OpenFeature.getClient(domain + '-sub');
+        subClient.addHandler(ProviderEvents.Ready, subReadySpy);
         expect(sub.emitsLifecycleEvents).toBe(false);
         await OpenFeature.setProviderAndWait(domain + '-sub', sub);
-        expect(OpenFeature.getClient(domain + '-sub').providerStatus).toEqual(ProviderStatus.READY);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(subClient.providerStatus).toEqual(ProviderStatus.READY);
+        expect(subReadySpy).toHaveBeenCalledTimes(1);
         expect(warnSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('handles synchronous throws from initialize() and closes the replaced provider', async () => {
+      const oldOnClose = jest.fn(async () => {});
+      const oldProvider = new MockProvider({ hasInitialize: false, name: 'old-provider' });
+      oldProvider.onClose = oldOnClose;
+      await OpenFeature.setProviderAndWait(domain, oldProvider);
+
+      const errorSpy = jest.fn();
+      const client = OpenFeature.getClient(domain);
+      client.addHandler(ProviderEvents.Error, errorSpy);
+
+      const syncThrowProvider: Provider = {
+        metadata: { name: 'sync-throw-provider' },
+        runsOn: 'server',
+        events: new OpenFeatureEventEmitter(),
+        initialize() {
+          throw new Error('sync boom');
+        },
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'a' }),
+        resolveNumberEvaluation: async () => ({ value: 1 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await expect(OpenFeature.setProviderAndWait(domain, syncThrowProvider)).rejects.toThrow('sync boom');
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        expect(client.providerStatus).toEqual(ProviderStatus.ERROR);
+        expect(errorSpy).toHaveBeenCalledTimes(1);
+        expect(oldOnClose).toHaveBeenCalledTimes(1);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('preserves existing provider-owned FATAL status when adding another domain binding', async () => {
+      const provider: Provider = {
+        metadata: { name: 'owned-fatal-multi-domain' },
+        runsOn: 'server',
+        emitsLifecycleEvents: true,
+        events: new OpenFeatureEventEmitter(),
+        async initialize() {
+          this.events?.emit(ProviderEvents.Error, { errorCode: 'PROVIDER_FATAL', message: 'fatal' });
+        },
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'a' }),
+        resolveNumberEvaluation: async () => ({ value: 1 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const readySpy = jest.fn();
+      const secondDomain = domain + '-second';
+      const secondClient = OpenFeature.getClient(secondDomain);
+      secondClient.addHandler(ProviderEvents.Ready, readySpy);
+
+      await OpenFeature.setProviderAndWait(domain, provider);
+      await OpenFeature.setProviderAndWait(secondDomain, provider);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(OpenFeature.getClient(domain).providerStatus).toEqual(ProviderStatus.FATAL);
+      expect(secondClient.providerStatus).toEqual(ProviderStatus.FATAL);
+      expect(readySpy).not.toHaveBeenCalled();
+    });
+
+    it('detaches lazy client emitter forwarders when a provider is replaced and re-registered', async () => {
+      const provider1 = new MockProvider({ name: 're-reg-provider-1' });
+      const provider2 = new MockProvider({ name: 're-reg-provider-2' });
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await OpenFeature.setProviderAndWait(domain, provider1);
+
+        // Lazily create client emitter while provider1 is already bound.
+        const readySpy = jest.fn();
+        const client = OpenFeature.getClient(domain);
+        client.addHandler(ProviderEvents.Ready, readySpy);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(readySpy).toHaveBeenCalledTimes(1);
+
+        await OpenFeature.setProviderAndWait(domain, provider2);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(readySpy).toHaveBeenCalledTimes(2);
+
+        // Re-registering provider1 should only fire Ready once more (not twice via a leaked forwarder).
+        await OpenFeature.setProviderAndWait(domain, provider1);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(readySpy).toHaveBeenCalledTimes(3);
       } finally {
         warnSpy.mockRestore();
       }
