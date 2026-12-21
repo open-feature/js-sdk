@@ -284,9 +284,15 @@ export abstract class OpenFeatureCommonAPI<
         continue;
       }
       // fetch the most recent event emitters, some may have been added during init
-      this.getAssociatedEventEmitters(boundDomain).forEach((emitter) => {
+      for (const emitter of this.getAssociatedEventEmitters(boundDomain)) {
+        if (!this.isActiveWrapper(boundDomain, activeWrapper)) {
+          break;
+        }
         emitter?.emit(eventType, { clientName: boundDomain, domain: boundDomain, providerName, ...extraDetails });
-      });
+      }
+      if (!this.isActiveWrapper(boundDomain, activeWrapper)) {
+        continue;
+      }
       this._apiEmitter?.emit(eventType, {
         clientName: boundDomain,
         domain: boundDomain,

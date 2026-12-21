@@ -1136,5 +1136,91 @@ describe('Events', () => {
         warnSpy.mockRestore();
       }
     });
+
+    it('suppresses remaining client and API Ready/Error settlement notifications after a handler transitions the domain', async () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const replacementProvider = new MockProvider({
+          name: 'replacement-provider',
+          hasInitialize: true,
+          initDelay: 50,
+        });
+        replacementProvider.initialize = jest.fn(() => new Promise<void>(() => {}));
+
+        // 1. Ready settlement: unbound client handler replaces default provider -> later unbound client & API handlers must not fire
+        let resolveReadyInit!: () => void;
+        const legacyReadyProvider: Provider = {
+          metadata: { name: 'legacy-ready-transition' },
+          runsOn: 'server',
+          events: new OpenFeatureEventEmitter(),
+          initialize: jest.fn(
+            () =>
+              new Promise<void>((resolve) => {
+                resolveReadyInit = resolve;
+              }),
+          ),
+          resolveBooleanEvaluation: async () => ({ value: true }),
+          resolveStringEvaluation: async () => ({ value: 'a' }),
+          resolveNumberEvaluation: async () => ({ value: 1 }),
+          resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+        };
+
+        const unboundA = OpenFeature.getClient(domain + '-unbound-a');
+        const unboundB = OpenFeature.getClient(domain + '-unbound-b');
+        const secondReadySpy = jest.fn();
+        const apiReadySpy = jest.fn();
+
+        unboundA.addHandler(ProviderEvents.Ready, () => {
+          OpenFeature.setProvider(replacementProvider);
+        });
+        unboundB.addHandler(ProviderEvents.Ready, secondReadySpy);
+        OpenFeature.addHandler(ProviderEvents.Ready, apiReadySpy);
+
+        const readyWait = OpenFeature.setProviderAndWait(legacyReadyProvider);
+        resolveReadyInit();
+        await readyWait;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        expect(secondReadySpy).not.toHaveBeenCalled();
+        expect(apiReadySpy).not.toHaveBeenCalled();
+
+        await OpenFeature.clearProviders();
+        OpenFeature.clearHandlers();
+
+        // 2. Error settlement: domain client handler replaces domain provider -> API error handler must not fire for superseded provider
+        let rejectErrorInit!: (err: Error) => void;
+        const legacyErrorProvider: Provider = {
+          metadata: { name: 'legacy-error-transition' },
+          runsOn: 'server',
+          events: new OpenFeatureEventEmitter(),
+          initialize: jest.fn(
+            () =>
+              new Promise<void>((_, reject) => {
+                rejectErrorInit = reject;
+              }),
+          ),
+          resolveBooleanEvaluation: async () => ({ value: true }),
+          resolveStringEvaluation: async () => ({ value: 'a' }),
+          resolveNumberEvaluation: async () => ({ value: 1 }),
+          resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+        };
+
+        const errDomain = domain + '-err-transition';
+        const apiErrorSpy = jest.fn();
+        OpenFeature.getClient(errDomain).addHandler(ProviderEvents.Error, () => {
+          OpenFeature.setProvider(errDomain, replacementProvider);
+        });
+        OpenFeature.addHandler(ProviderEvents.Error, apiErrorSpy);
+
+        const errWait = OpenFeature.setProviderAndWait(errDomain, legacyErrorProvider);
+        rejectErrorInit(new Error('init failed'));
+        await expect(errWait).rejects.toThrow('init failed');
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        expect(apiErrorSpy).not.toHaveBeenCalled();
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
   });
 });
