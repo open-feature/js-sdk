@@ -794,27 +794,131 @@ describe('Events', () => {
     });
 
     it('detaches lazy client emitter forwarders when a provider is replaced and re-registered', async () => {
-      const provider1 = new MockProvider({ name: 're-reg-provider-1' });
-      const provider2 = new MockProvider({ name: 're-reg-provider-2' });
+      const makeOwnedProvider = (name: string): Provider => ({
+        metadata: { name },
+        runsOn: 'server',
+        emitsLifecycleEvents: true,
+        events: new OpenFeatureEventEmitter(),
+        async initialize() {
+          this.events?.emit(ProviderEvents.Ready);
+        },
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'a' }),
+        resolveNumberEvaluation: async () => ({ value: 1 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      });
+
+      const provider1 = makeOwnedProvider('re-reg-provider-1');
+      const provider2 = makeOwnedProvider('re-reg-provider-2');
+
+      // Register provider1 as default so unbound named client lazily creates its emitter on addHandler.
+      await OpenFeature.setProviderAndWait(provider1);
+
+      const readySpy = jest.fn();
+      const configSpy = jest.fn();
+      const client = OpenFeature.getClient(domain);
+      client.addHandler(ProviderEvents.Ready, readySpy);
+      client.addHandler(ProviderEvents.ConfigurationChanged, configSpy);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(readySpy).toHaveBeenCalledTimes(1);
+
+      await OpenFeature.setProviderAndWait(provider2);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(readySpy).toHaveBeenCalledTimes(2);
+
+      // Events from the replaced provider must not leak to the unbound client.
+      provider1.events?.emit(ProviderEvents.ConfigurationChanged);
+      provider1.events?.emit(ProviderEvents.Ready);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(configSpy).not.toHaveBeenCalled();
+      expect(readySpy).toHaveBeenCalledTimes(2);
+
+      // Re-registering provider1 should only fire Ready once more (not twice via a leaked forwarder).
+      await OpenFeature.setProviderAndWait(provider1);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(readySpy).toHaveBeenCalledTimes(3);
+    });
+
+    it('propagates pending legacy initialization completion to domains bound mid-initialization', async () => {
+      let resolveInit!: () => void;
+      const initPromise = new Promise<void>((resolve) => {
+        resolveInit = resolve;
+      });
+      const provider: Provider = {
+        metadata: { name: 'pending-legacy-provider' },
+        runsOn: 'server',
+        events: new OpenFeatureEventEmitter(),
+        initialize: jest.fn(() => initPromise),
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'a' }),
+        resolveNumberEvaluation: async () => ({ value: 1 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
       const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
       try {
-        await OpenFeature.setProviderAndWait(domain, provider1);
+        const firstReady = jest.fn();
+        const secondReady = jest.fn();
+        const secondDomain = domain + '-second';
+        OpenFeature.getClient(domain).addHandler(ProviderEvents.Ready, firstReady);
+        OpenFeature.getClient(secondDomain).addHandler(ProviderEvents.Ready, secondReady);
 
-        // Lazily create client emitter while provider1 is already bound.
-        const readySpy = jest.fn();
-        const client = OpenFeature.getClient(domain);
-        client.addHandler(ProviderEvents.Ready, readySpy);
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        expect(readySpy).toHaveBeenCalledTimes(1);
+        const waitFirst = OpenFeature.setProviderAndWait(domain, provider);
+        const waitSecond = OpenFeature.setProviderAndWait(secondDomain, provider);
 
-        await OpenFeature.setProviderAndWait(domain, provider2);
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        expect(readySpy).toHaveBeenCalledTimes(2);
+        expect(OpenFeature.getClient(domain).providerStatus).toEqual(ProviderStatus.NOT_READY);
+        expect(OpenFeature.getClient(secondDomain).providerStatus).toEqual(ProviderStatus.NOT_READY);
 
-        // Re-registering provider1 should only fire Ready once more (not twice via a leaked forwarder).
-        await OpenFeature.setProviderAndWait(domain, provider1);
+        resolveInit();
+        await Promise.all([waitFirst, waitSecond]);
         await new Promise((resolve) => setTimeout(resolve, 10));
-        expect(readySpy).toHaveBeenCalledTimes(3);
+
+        expect(provider.initialize).toHaveBeenCalledTimes(1);
+        expect(OpenFeature.getClient(domain).providerStatus).toEqual(ProviderStatus.READY);
+        expect(OpenFeature.getClient(secondDomain).providerStatus).toEqual(ProviderStatus.READY);
+        expect(firstReady).toHaveBeenCalledTimes(1);
+        expect(secondReady).toHaveBeenCalledTimes(1);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('propagates pending legacy initialization failure to domains bound mid-initialization', async () => {
+      let rejectInit!: (err: Error) => void;
+      const initPromise = new Promise<void>((_, reject) => {
+        rejectInit = reject;
+      });
+      const provider: Provider = {
+        metadata: { name: 'pending-legacy-error-provider' },
+        runsOn: 'server',
+        events: new OpenFeatureEventEmitter(),
+        initialize: jest.fn(() => initPromise),
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'a' }),
+        resolveNumberEvaluation: async () => ({ value: 1 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const firstError = jest.fn();
+        const secondError = jest.fn();
+        const secondDomain = domain + '-second-err';
+        OpenFeature.getClient(domain).addHandler(ProviderEvents.Error, firstError);
+        OpenFeature.getClient(secondDomain).addHandler(ProviderEvents.Error, secondError);
+
+        const waitFirst = OpenFeature.setProviderAndWait(domain, provider);
+        const waitSecond = OpenFeature.setProviderAndWait(secondDomain, provider);
+
+        rejectInit(new Error('init failed'));
+        await expect(waitFirst).rejects.toThrow('init failed');
+        await expect(waitSecond).rejects.toThrow('init failed');
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        expect(OpenFeature.getClient(domain).providerStatus).toEqual(ProviderStatus.ERROR);
+        expect(OpenFeature.getClient(secondDomain).providerStatus).toEqual(ProviderStatus.ERROR);
+        expect(firstError).toHaveBeenCalledTimes(1);
+        expect(secondError).toHaveBeenCalledTimes(1);
       } finally {
         warnSpy.mockRestore();
       }
