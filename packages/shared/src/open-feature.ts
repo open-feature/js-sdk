@@ -121,7 +121,7 @@ export abstract class OpenFeatureCommonAPI<
   protected _context: EvaluationContext = {};
   protected _logger: Logger = new DefaultLogger();
 
-  private readonly _clientEventHandlers: Map<string | undefined, [AnyProviderEvent, EventHandler][]> = new Map();
+  private readonly _clientEventHandlers: Map<string | undefined, [AnyProviderEvent, EventHandler, P][]> = new Map();
   private readonly _pendingInitializations: Map<P, Promise<void>> = new Map();
   protected _domainScopedContext: Map<string, EvaluationContext> = new Map();
   protected _clientEvents: Map<string | undefined, GenericEventEmitter<AnyProviderEvent>> = new Map();
@@ -365,46 +365,67 @@ export abstract class OpenFeatureCommonAPI<
       };
 
       const initContext = domain ? (this._domainScopedContext.get(domain) ?? this._context) : this._context;
-      let initPromise: Promise<void> | undefined = undefined;
+      let resolveInit!: () => void;
+      let rejectInit!: (reason?: unknown) => void;
+      const sharedInitPromise = new Promise<void>((resolve, reject) => {
+        resolveInit = resolve;
+        rejectInit = reject;
+      });
+      // Prevent unhandled rejection warnings when callers use fire-and-forget setProvider().
+      sharedInitPromise.catch(() => {});
+      this._pendingInitializations.set(provider, sharedInitPromise);
+      initializationPromise = sharedInitPromise;
+
       try {
-        initPromise = provider
-          .initialize(initContext, domain)
-          ?.then(() => {
-            if (this._pendingInitializations.get(provider) !== initPromise) {
-              return;
-            }
+        const rawInitPromise = provider.initialize(initContext, domain);
+        if (rawInitPromise && typeof rawInitPromise.then === 'function') {
+          rawInitPromise.then(
+            () => {
+              if (this._pendingInitializations.get(provider) === sharedInitPromise) {
+                this._pendingInitializations.delete(provider);
+                if (!ownsEvents) {
+                  this.settleLegacyBindings(
+                    provider,
+                    this._statusEnumType.READY,
+                    AllProviderEvents.Ready,
+                    providerName,
+                  );
+                }
+              }
+              resolveInit();
+            },
+            (error) => {
+              if (this._pendingInitializations.get(provider) === sharedInitPromise) {
+                this._pendingInitializations.delete(provider);
+                recordInitError(error);
+              }
+              rejectInit(error);
+            },
+          );
+        } else {
+          if (this._pendingInitializations.get(provider) === sharedInitPromise) {
             this._pendingInitializations.delete(provider);
-            if (ownsEvents) {
-              return;
-            }
-            this.settleLegacyBindings(provider, this._statusEnumType.READY, AllProviderEvents.Ready, providerName);
-          })
-          ?.catch((error) => {
-            if (this._pendingInitializations.get(provider) === initPromise) {
-              this._pendingInitializations.delete(provider);
-              recordInitError(error);
-            }
-            // rethrow after emitting error events, so that public methods can control error handling
-            throw error;
-          });
-        if (initPromise) {
-          this._pendingInitializations.set(provider, initPromise);
-          initializationPromise = initPromise;
+          }
+          resolveInit();
+          initializationPromise = undefined;
         }
       } catch (error) {
-        recordInitError(error);
-        initializationPromise = Promise.reject(error);
+        if (this._pendingInitializations.get(provider) === sharedInitPromise) {
+          this._pendingInitializations.delete(provider);
+          recordInitError(error);
+        }
+        rejectInit(error);
       }
     } else if (existingWrapper) {
       wrappedProvider.status = existingWrapper.status;
-      if (existingWrapper.status === this._statusEnumType.READY) {
+      if (existingWrapper.status === this._statusEnumType.READY && !this.ownsLifecycleEvents(provider)) {
         emitters.forEach((emitter) => {
           emitter?.emit(AllProviderEvents.Ready, { clientName: domain, domain, providerName });
         });
         this._apiEmitter?.emit(AllProviderEvents.Ready, { clientName: domain, domain, providerName });
       }
       initializationPromise = this._pendingInitializations.get(provider);
-    } else {
+    } else if (!this.ownsLifecycleEvents(provider)) {
       wrappedProvider.status = this._statusEnumType.READY;
       emitters.forEach((emitter) => {
         emitter?.emit(AllProviderEvents.Ready, { clientName: domain, domain, providerName });
@@ -443,7 +464,7 @@ export abstract class OpenFeatureCommonAPI<
     this._clientEvents.set(domain, newEmitter);
 
     const clientProvider = this.getProviderForClient(domain);
-    const forwarders = Object.values<AllProviderEvents>(AllProviderEvents).map<[AllProviderEvents, EventHandler]>(
+    const forwarders = Object.values<AllProviderEvents>(AllProviderEvents).map<[AllProviderEvents, EventHandler, P]>(
       (eventType) => {
         const handler: EventHandler = async (details) => {
           newEmitter.emit(eventType, {
@@ -454,7 +475,7 @@ export abstract class OpenFeatureCommonAPI<
           });
         };
         clientProvider.events?.addHandler(eventType, handler);
-        return [eventType, handler];
+        return [eventType, handler, clientProvider];
       },
     );
     this._clientEventHandlers.set(domain, [...(this._clientEventHandlers.get(domain) ?? []), ...forwarders]);
@@ -486,37 +507,56 @@ export abstract class OpenFeatureCommonAPI<
   ) {
     this._clientEventHandlers
       .get(domain)
-      ?.forEach((eventHandler) => oldProvider.events?.removeHandler(...eventHandler));
+      ?.forEach(([eventType, handler]) => oldProvider.events?.removeHandler(eventType, handler));
 
     if (domain === undefined) {
       for (const [clientDomain, handlers] of this._clientEventHandlers.entries()) {
         if (clientDomain !== undefined && !this._domainScopedProviders.has(clientDomain)) {
-          handlers.forEach((eventHandler) => oldProvider.events?.removeHandler(...eventHandler));
+          handlers.forEach(([eventType, handler]) => oldProvider.events?.removeHandler(eventType, handler));
           this._clientEventHandlers.delete(clientDomain);
         }
       }
     }
 
     // iterate over the event types
-    const newClientHandlers = Object.values(AllProviderEvents).map<[AllProviderEvents, EventHandler]>((eventType) => {
-      const handler = async (details?: EventDetails) => {
-        // on each event type, fire the associated handlers
-        emitters.forEach((emitter) => {
-          emitter?.emit(eventType, { ...details, clientName: domain, domain, providerName: newProvider.metadata.name });
-        });
-        this._apiEmitter.emit(eventType, {
-          ...details,
-          clientName: domain,
-          domain,
-          providerName: newProvider.metadata.name,
-        });
-      };
+    const newClientHandlers = Object.values(AllProviderEvents).map<[AllProviderEvents, EventHandler, P]>(
+      (eventType) => {
+        const handler = async (details?: EventDetails) => {
+          // Skip emitters captured at default-provider registration whose domains have since bound their own provider.
+          const targetEmitters =
+            domain === undefined
+              ? emitters.filter((emitter) => {
+                  for (const boundDomain of this._domainScopedProviders.keys()) {
+                    if (this._clientEvents.get(boundDomain) === emitter) {
+                      return false;
+                    }
+                  }
+                  return true;
+                })
+              : emitters;
+          // on each event type, fire the associated handlers
+          targetEmitters.forEach((emitter) => {
+            emitter?.emit(eventType, {
+              ...details,
+              clientName: domain,
+              domain,
+              providerName: newProvider.metadata.name,
+            });
+          });
+          this._apiEmitter.emit(eventType, {
+            ...details,
+            clientName: domain,
+            domain,
+            providerName: newProvider.metadata.name,
+          });
+        };
 
-      return [eventType, handler];
-    });
+        return [eventType, handler, newProvider];
+      },
+    );
 
     this._clientEventHandlers.set(domain, newClientHandlers);
-    newClientHandlers.forEach((eventHandler) => newProvider.events?.addHandler(...eventHandler));
+    newClientHandlers.forEach(([eventType, handler]) => newProvider.events?.addHandler(eventType, handler));
   }
 
   async close(): Promise<void> {
@@ -547,6 +587,12 @@ export abstract class OpenFeatureCommonAPI<
     } finally {
       this._defaultProvider.detachStatusListeners();
       this._domainScopedProviders.forEach((wrapper) => wrapper.detachStatusListeners());
+      this._clientEventHandlers.forEach((handlers) => {
+        handlers.forEach(([eventType, handler, ownerProvider]) =>
+          ownerProvider.events?.removeHandler(eventType, handler),
+        );
+      });
+      this._clientEventHandlers.clear();
       this._domainScopedProviders.clear();
       this._pendingInitializations.clear();
       this._defaultProvider = new ProviderWrapper<P, AnyProviderStatus>(
