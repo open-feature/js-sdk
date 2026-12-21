@@ -1,6 +1,6 @@
 import { v4 as uuid } from 'uuid';
 import type { JsonValue, Provider, ProviderMetadata, ResolutionDetails, StaleEvent } from '../src';
-import { NOOP_PROVIDER, OpenFeature, OpenFeatureEventEmitter, ProviderEvents, ProviderStatus } from '../src';
+import { ErrorCode, NOOP_PROVIDER, OpenFeature, OpenFeatureEventEmitter, ProviderEvents, ProviderStatus } from '../src';
 
 const TIMEOUT = 1000;
 
@@ -869,6 +869,12 @@ describe('Events', () => {
         expect(OpenFeature.getClient(domain).providerStatus).toEqual(ProviderStatus.NOT_READY);
         expect(OpenFeature.getClient(secondDomain).providerStatus).toEqual(ProviderStatus.NOT_READY);
 
+        const waitSecondState = await Promise.race([
+          waitSecond.then(() => 'settled'),
+          new Promise<string>((resolve) => setTimeout(() => resolve('pending'), 10)),
+        ]);
+        expect(waitSecondState).toEqual('pending');
+
         resolveInit();
         await Promise.all([waitFirst, waitSecond]);
         await new Promise((resolve) => setTimeout(resolve, 10));
@@ -919,6 +925,106 @@ describe('Events', () => {
         expect(OpenFeature.getClient(secondDomain).providerStatus).toEqual(ProviderStatus.ERROR);
         expect(firstError).toHaveBeenCalledTimes(1);
         expect(secondError).toHaveBeenCalledTimes(1);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('awaits pending initialization on repeated registration of the same binding and on READY-during-init bindings', async () => {
+      let resolveInit!: () => void;
+      const initPromise = new Promise<void>((resolve) => {
+        resolveInit = resolve;
+      });
+      const emitter = new OpenFeatureEventEmitter();
+      const provider: Provider = {
+        metadata: { name: 'early-ready-owned-provider' },
+        runsOn: 'server',
+        emitsLifecycleEvents: true,
+        events: emitter,
+        initialize: jest.fn(() => {
+          emitter.emit(ProviderEvents.Ready);
+          return initPromise;
+        }),
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'a' }),
+        resolveNumberEvaluation: async () => ({ value: 1 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const secondDomain = domain + '-early-ready-second';
+      const firstWait = OpenFeature.setProviderAndWait(domain, provider);
+      const repeatedSameWait = OpenFeature.setProviderAndWait(domain, provider);
+      const secondWait = OpenFeature.setProviderAndWait(secondDomain, provider);
+
+      const statesBeforeResolve = await Promise.race([
+        Promise.all([
+          firstWait.then(() => 'first-settled'),
+          repeatedSameWait.then(() => 'repeated-settled'),
+          secondWait.then(() => 'second-settled'),
+        ]),
+        new Promise<string>((resolve) => setTimeout(() => resolve('pending'), 10)),
+      ]);
+      expect(statesBeforeResolve).toEqual('pending');
+
+      resolveInit();
+      await Promise.all([firstWait, repeatedSameWait, secondWait]);
+      expect(OpenFeature.getClient(domain).providerStatus).toEqual(ProviderStatus.READY);
+      expect(OpenFeature.getClient(secondDomain).providerStatus).toEqual(ProviderStatus.READY);
+    });
+
+    it('preserves newer fatal status across legacy bindings and skips detached bindings during Ready settlement', async () => {
+      let resolveInit!: () => void;
+      const initPromise = new Promise<void>((resolve) => {
+        resolveInit = resolve;
+      });
+      const emitter = new OpenFeatureEventEmitter();
+      const provider: Provider = {
+        metadata: { name: 'legacy-handler-mutation-provider' },
+        runsOn: 'server',
+        events: emitter,
+        initialize: jest.fn(() => initPromise),
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'a' }),
+        resolveNumberEvaluation: async () => ({ value: 1 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+      const replacementEmitter = new OpenFeatureEventEmitter();
+      const replacementProvider: Provider = {
+        metadata: { name: 'pending-replacement-provider' },
+        runsOn: 'server',
+        emitsLifecycleEvents: true,
+        events: replacementEmitter,
+        initialize: jest.fn(() => new Promise<void>(() => {})),
+        resolveBooleanEvaluation: async () => ({ value: false }),
+        resolveStringEvaluation: async () => ({ value: 'b' }),
+        resolveNumberEvaluation: async () => ({ value: 2 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const secondDomain = domain + '-fatal-check';
+        const thirdDomain = domain + '-replaced-check';
+        const thirdReady = jest.fn();
+
+        OpenFeature.getClient(thirdDomain).addHandler(ProviderEvents.Ready, thirdReady);
+        OpenFeature.getClient(domain).addHandler(ProviderEvents.Ready, () => {
+          emitter.emit(ProviderEvents.Error, { errorCode: ErrorCode.PROVIDER_FATAL, message: 'fatal during callback' });
+          OpenFeature.setProvider(thirdDomain, replacementProvider);
+        });
+
+        const w1 = OpenFeature.setProviderAndWait(domain, provider);
+        const w2 = OpenFeature.setProviderAndWait(secondDomain, provider);
+        const w3 = OpenFeature.setProviderAndWait(thirdDomain, provider);
+
+        resolveInit();
+        await Promise.all([w1, w2, w3]);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        expect(OpenFeature.getClient(domain).providerStatus).toEqual(ProviderStatus.FATAL);
+        expect(OpenFeature.getClient(secondDomain).providerStatus).toEqual(ProviderStatus.FATAL);
+        expect(OpenFeature.getClient(thirdDomain).providerStatus).toEqual(ProviderStatus.NOT_READY);
+        expect(thirdReady).not.toHaveBeenCalled();
       } finally {
         warnSpy.mockRestore();
       }

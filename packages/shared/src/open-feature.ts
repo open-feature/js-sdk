@@ -261,6 +261,41 @@ export abstract class OpenFeatureCommonAPI<
     return this.getActiveBindingsForProvider(provider)[0]?.[1];
   }
 
+  private isActiveWrapper(domain: string | undefined, wrapper: ProviderWrapper<P, AnyProviderStatus>): boolean {
+    const currentWrapper = domain === undefined ? this._defaultProvider : this._domainScopedProviders.get(domain);
+    return currentWrapper === wrapper;
+  }
+
+  private settleLegacyBindings(
+    provider: P,
+    status: AnyProviderStatus,
+    eventType: AllProviderEvents.Ready | AllProviderEvents.Error,
+    providerName: string,
+    message?: string,
+  ): void {
+    const activeBindings = this.getActiveBindingsForProvider(provider);
+    // Apply statuses across all active bindings first so newer events emitted by handlers are preserved.
+    for (const [, activeWrapper] of activeBindings) {
+      activeWrapper.status = status;
+    }
+    const extraDetails = eventType === AllProviderEvents.Error ? { message } : {};
+    for (const [boundDomain, activeWrapper] of activeBindings) {
+      if (!this.isActiveWrapper(boundDomain, activeWrapper)) {
+        continue;
+      }
+      // fetch the most recent event emitters, some may have been added during init
+      this.getAssociatedEventEmitters(boundDomain).forEach((emitter) => {
+        emitter?.emit(eventType, { clientName: boundDomain, domain: boundDomain, providerName, ...extraDetails });
+      });
+      this._apiEmitter?.emit(eventType, {
+        clientName: boundDomain,
+        domain: boundDomain,
+        providerName,
+        ...extraDetails,
+      });
+    }
+  }
+
   protected setAwaitableProvider(domainOrProvider?: string | P, providerOrUndefined?: P): Promise<void> | void {
     const domain = stringOrUndefined(domainOrProvider);
     const provider = objectOrUndefined<P>(domainOrProvider) ?? objectOrUndefined<P>(providerOrUndefined);
@@ -275,10 +310,10 @@ export abstract class OpenFeatureCommonAPI<
 
     this.assertDomainScopedBindingAllowed(provider, domain);
 
-    // ignore no-ops
+    // ignore no-ops, but preserve any in-flight initialization for callers awaiting setProviderAndWait
     if (oldProvider === provider) {
       this._logger.debug('Provider is already set, ignoring setProvider call');
-      return;
+      return this._pendingInitializations.get(provider);
     }
 
     if (!provider.runsOn) {
@@ -326,23 +361,7 @@ export abstract class OpenFeatureCommonAPI<
             ? this._statusEnumType.FATAL
             : this._statusEnumType.ERROR;
         const message = (error as Error | undefined)?.message;
-        for (const [boundDomain, activeWrapper] of this.getActiveBindingsForProvider(provider)) {
-          activeWrapper.status = status;
-          this.getAssociatedEventEmitters(boundDomain).forEach((emitter) => {
-            emitter?.emit(AllProviderEvents.Error, {
-              clientName: boundDomain,
-              domain: boundDomain,
-              providerName,
-              message,
-            });
-          });
-          this._apiEmitter?.emit(AllProviderEvents.Error, {
-            clientName: boundDomain,
-            domain: boundDomain,
-            providerName,
-            message,
-          });
-        }
+        this.settleLegacyBindings(provider, status, AllProviderEvents.Error, providerName, message);
       };
 
       const initContext = domain ? (this._domainScopedContext.get(domain) ?? this._context) : this._context;
@@ -358,18 +377,7 @@ export abstract class OpenFeatureCommonAPI<
             if (ownsEvents) {
               return;
             }
-            for (const [boundDomain, activeWrapper] of this.getActiveBindingsForProvider(provider)) {
-              activeWrapper.status = this._statusEnumType.READY;
-              // fetch the most recent event emitters, some may have been added during init
-              this.getAssociatedEventEmitters(boundDomain).forEach((emitter) => {
-                emitter?.emit(AllProviderEvents.Ready, { clientName: boundDomain, domain: boundDomain, providerName });
-              });
-              this._apiEmitter?.emit(AllProviderEvents.Ready, {
-                clientName: boundDomain,
-                domain: boundDomain,
-                providerName,
-              });
-            }
+            this.settleLegacyBindings(provider, this._statusEnumType.READY, AllProviderEvents.Ready, providerName);
           })
           ?.catch((error) => {
             if (this._pendingInitializations.get(provider) === initPromise) {
@@ -394,9 +402,8 @@ export abstract class OpenFeatureCommonAPI<
           emitter?.emit(AllProviderEvents.Ready, { clientName: domain, domain, providerName });
         });
         this._apiEmitter?.emit(AllProviderEvents.Ready, { clientName: domain, domain, providerName });
-      } else {
-        initializationPromise = this._pendingInitializations.get(provider);
       }
+      initializationPromise = this._pendingInitializations.get(provider);
     } else {
       wrappedProvider.status = this._statusEnumType.READY;
       emitters.forEach((emitter) => {
