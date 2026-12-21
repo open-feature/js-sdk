@@ -114,3 +114,14 @@ jobs:
 
       - name: SDK e2e tests
         run: npm run e2e
+
+  ci-gate:
+    name: CI Gate
+    if: always()
+    needs: [build-test, format-lint, codecov-and-docs, e2e]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: open-feature/.github/actions/ci-gate@ce08d12fe76df42671d9fe1c4ef973c6f9ca71ec # main
+        with:
+          needs-json: ${{ toJSON(needs) }}
