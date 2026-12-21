@@ -1,6 +1,6 @@
 import { v4 as uuid } from 'uuid';
 import type { JsonValue, Provider, ProviderMetadata, ResolutionDetails, StaleEvent } from '../src';
-import { NOOP_PROVIDER, OpenFeature, OpenFeatureEventEmitter, ProviderEvents, ProviderStatus } from '../src';
+import { ErrorCode, NOOP_PROVIDER, OpenFeature, OpenFeatureEventEmitter, ProviderEvents, ProviderStatus } from '../src';
 
 const TIMEOUT = 1000;
 
@@ -596,6 +596,631 @@ describe('Events', () => {
 
       provider.events?.emit(ProviderEvents.Error);
       expect(client.providerStatus).toEqual(ProviderStatus.ERROR);
+    });
+  });
+
+  describe('Provider lifecycle event ownership', () => {
+    it('opted-in provider owns READY/ERROR without duplicate synthetic events or status overwrite', async () => {
+      const readySpy = jest.fn();
+      const errorSpy = jest.fn();
+
+      const provider: Provider = {
+        metadata: { name: 'owned-server' },
+        runsOn: 'server',
+        emitsLifecycleEvents: true,
+        events: new OpenFeatureEventEmitter(),
+        async initialize() {
+          this.events?.emit(ProviderEvents.Ready);
+          this.events?.emit(ProviderEvents.Error, { errorCode: 'PROVIDER_FATAL', message: 'fatal' });
+        },
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'a' }),
+        resolveNumberEvaluation: async () => ({ value: 1 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const client = OpenFeature.getClient(domain);
+      client.addHandler(ProviderEvents.Ready, readySpy);
+      client.addHandler(ProviderEvents.Error, errorSpy);
+
+      await OpenFeature.setProviderAndWait(domain, provider);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(readySpy).toHaveBeenCalledTimes(1);
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(client.providerStatus).toEqual(ProviderStatus.FATAL);
+    });
+
+    it('opted-in provider that returns without emitting READY remains NOT_READY', async () => {
+      const readySpy = jest.fn();
+      const provider: Provider = {
+        metadata: { name: 'owned-no-ready' },
+        runsOn: 'server',
+        emitsLifecycleEvents: true,
+        events: new OpenFeatureEventEmitter(),
+        async initialize() {
+          // intentionally omits READY
+        },
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'a' }),
+        resolveNumberEvaluation: async () => ({ value: 1 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const client = OpenFeature.getClient(domain);
+      client.addHandler(ProviderEvents.Ready, readySpy);
+
+      await OpenFeature.setProviderAndWait(domain, provider);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(readySpy).not.toHaveBeenCalled();
+      expect(client.providerStatus).toEqual(ProviderStatus.NOT_READY);
+    });
+
+    it('opted-in provider throwing after emitting ERROR does not emit a duplicate synthetic ERROR', async () => {
+      const errorSpy = jest.fn();
+      const provider: Provider = {
+        metadata: { name: 'owned-error-reject' },
+        runsOn: 'server',
+        emitsLifecycleEvents: true,
+        events: new OpenFeatureEventEmitter(),
+        async initialize() {
+          this.events?.emit(ProviderEvents.Error, { errorCode: 'PROVIDER_FATAL', message: 'fatal' });
+          throw new Error('boom');
+        },
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'a' }),
+        resolveNumberEvaluation: async () => ({ value: 1 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const client = OpenFeature.getClient(domain);
+      client.addHandler(ProviderEvents.Error, errorSpy);
+
+      await expect(OpenFeature.setProviderAndWait(domain, provider)).rejects.toThrow('boom');
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(client.providerStatus).toEqual(ProviderStatus.FATAL);
+    });
+
+    it('logs deprecation warning for legacy provider with initialize() but falls back to synthetic READY', async () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const provider = new MockProvider();
+        await OpenFeature.setProviderAndWait(domain, provider);
+        const client = OpenFeature.getClient(domain);
+
+        expect(client.providerStatus).toEqual(ProviderStatus.READY);
+        expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('deprecated SDK-synthesized lifecycle events'));
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('InMemoryProvider opts in and subclasses overriding initialize() without opt-in keep legacy synthesis', async () => {
+      const { InMemoryProvider } = await import('../src');
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const mem = new InMemoryProvider();
+        expect(mem.emitsLifecycleEvents).toBe(true);
+        await OpenFeature.setProviderAndWait(domain, mem);
+        expect(OpenFeature.getClient(domain).providerStatus).toEqual(ProviderStatus.READY);
+        expect(warnSpy).not.toHaveBeenCalled();
+
+        class LegacyInMemorySubclass extends InMemoryProvider {
+          override async initialize(): Promise<void> {
+            await super.initialize();
+          }
+        }
+        const sub = new LegacyInMemorySubclass();
+        const subReadySpy = jest.fn();
+        const subClient = OpenFeature.getClient(domain + '-sub');
+        subClient.addHandler(ProviderEvents.Ready, subReadySpy);
+        expect(sub.emitsLifecycleEvents).toBe(false);
+        await OpenFeature.setProviderAndWait(domain + '-sub', sub);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(subClient.providerStatus).toEqual(ProviderStatus.READY);
+        expect(subReadySpy).toHaveBeenCalledTimes(1);
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('handles synchronous throws from initialize() and closes the replaced provider', async () => {
+      const oldOnClose = jest.fn(async () => {});
+      const oldProvider = new MockProvider({ hasInitialize: false, name: 'old-provider' });
+      oldProvider.onClose = oldOnClose;
+      await OpenFeature.setProviderAndWait(domain, oldProvider);
+
+      const errorSpy = jest.fn();
+      const client = OpenFeature.getClient(domain);
+      client.addHandler(ProviderEvents.Error, errorSpy);
+
+      const syncThrowProvider: Provider = {
+        metadata: { name: 'sync-throw-provider' },
+        runsOn: 'server',
+        events: new OpenFeatureEventEmitter(),
+        initialize() {
+          throw new Error('sync boom');
+        },
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'a' }),
+        resolveNumberEvaluation: async () => ({ value: 1 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await expect(OpenFeature.setProviderAndWait(domain, syncThrowProvider)).rejects.toThrow('sync boom');
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        expect(client.providerStatus).toEqual(ProviderStatus.ERROR);
+        expect(errorSpy).toHaveBeenCalledTimes(1);
+        expect(oldOnClose).toHaveBeenCalledTimes(1);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('preserves existing provider-owned FATAL status when adding another domain binding', async () => {
+      const provider: Provider = {
+        metadata: { name: 'owned-fatal-multi-domain' },
+        runsOn: 'server',
+        emitsLifecycleEvents: true,
+        events: new OpenFeatureEventEmitter(),
+        async initialize() {
+          this.events?.emit(ProviderEvents.Error, { errorCode: 'PROVIDER_FATAL', message: 'fatal' });
+        },
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'a' }),
+        resolveNumberEvaluation: async () => ({ value: 1 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const readySpy = jest.fn();
+      const secondDomain = domain + '-second';
+      const secondClient = OpenFeature.getClient(secondDomain);
+      secondClient.addHandler(ProviderEvents.Ready, readySpy);
+
+      await OpenFeature.setProviderAndWait(domain, provider);
+      await OpenFeature.setProviderAndWait(secondDomain, provider);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(OpenFeature.getClient(domain).providerStatus).toEqual(ProviderStatus.FATAL);
+      expect(secondClient.providerStatus).toEqual(ProviderStatus.FATAL);
+      expect(readySpy).not.toHaveBeenCalled();
+    });
+
+    it('detaches lazy client emitter forwarders when a provider is replaced and re-registered', async () => {
+      const makeOwnedProvider = (name: string): Provider => ({
+        metadata: { name },
+        runsOn: 'server',
+        emitsLifecycleEvents: true,
+        events: new OpenFeatureEventEmitter(),
+        async initialize() {
+          this.events?.emit(ProviderEvents.Ready);
+        },
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'a' }),
+        resolveNumberEvaluation: async () => ({ value: 1 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      });
+
+      const provider1 = makeOwnedProvider('re-reg-provider-1');
+      const provider2 = makeOwnedProvider('re-reg-provider-2');
+
+      // Register provider1 as default so unbound named client lazily creates its emitter on addHandler.
+      await OpenFeature.setProviderAndWait(provider1);
+
+      const readySpy = jest.fn();
+      const configSpy = jest.fn();
+      const client = OpenFeature.getClient(domain);
+      client.addHandler(ProviderEvents.Ready, readySpy);
+      client.addHandler(ProviderEvents.ConfigurationChanged, configSpy);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(readySpy).toHaveBeenCalledTimes(1);
+
+      await OpenFeature.setProviderAndWait(provider2);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(readySpy).toHaveBeenCalledTimes(2);
+
+      // Events from the replaced provider must not leak to the unbound client.
+      provider1.events?.emit(ProviderEvents.ConfigurationChanged);
+      provider1.events?.emit(ProviderEvents.Ready);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(configSpy).not.toHaveBeenCalled();
+      expect(readySpy).toHaveBeenCalledTimes(2);
+
+      // Re-registering provider1 should only fire Ready once more (not twice via a leaked forwarder).
+      await OpenFeature.setProviderAndWait(provider1);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(readySpy).toHaveBeenCalledTimes(3);
+    });
+
+    it('propagates pending legacy initialization completion to domains bound mid-initialization', async () => {
+      let resolveInit!: () => void;
+      const initPromise = new Promise<void>((resolve) => {
+        resolveInit = resolve;
+      });
+      const provider: Provider = {
+        metadata: { name: 'pending-legacy-provider' },
+        runsOn: 'server',
+        events: new OpenFeatureEventEmitter(),
+        initialize: jest.fn(() => initPromise),
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'a' }),
+        resolveNumberEvaluation: async () => ({ value: 1 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const firstReady = jest.fn();
+        const secondReady = jest.fn();
+        const secondDomain = domain + '-second';
+        OpenFeature.getClient(domain).addHandler(ProviderEvents.Ready, firstReady);
+        OpenFeature.getClient(secondDomain).addHandler(ProviderEvents.Ready, secondReady);
+
+        const waitFirst = OpenFeature.setProviderAndWait(domain, provider);
+        const waitSecond = OpenFeature.setProviderAndWait(secondDomain, provider);
+
+        expect(OpenFeature.getClient(domain).providerStatus).toEqual(ProviderStatus.NOT_READY);
+        expect(OpenFeature.getClient(secondDomain).providerStatus).toEqual(ProviderStatus.NOT_READY);
+
+        const waitSecondState = await Promise.race([
+          waitSecond.then(() => 'settled'),
+          new Promise<string>((resolve) => setTimeout(() => resolve('pending'), 10)),
+        ]);
+        expect(waitSecondState).toEqual('pending');
+
+        resolveInit();
+        await Promise.all([waitFirst, waitSecond]);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        expect(provider.initialize).toHaveBeenCalledTimes(1);
+        expect(OpenFeature.getClient(domain).providerStatus).toEqual(ProviderStatus.READY);
+        expect(OpenFeature.getClient(secondDomain).providerStatus).toEqual(ProviderStatus.READY);
+        expect(firstReady).toHaveBeenCalledTimes(1);
+        expect(secondReady).toHaveBeenCalledTimes(1);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('propagates pending legacy initialization failure to domains bound mid-initialization', async () => {
+      let rejectInit!: (err: Error) => void;
+      const initPromise = new Promise<void>((_, reject) => {
+        rejectInit = reject;
+      });
+      const provider: Provider = {
+        metadata: { name: 'pending-legacy-error-provider' },
+        runsOn: 'server',
+        events: new OpenFeatureEventEmitter(),
+        initialize: jest.fn(() => initPromise),
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'a' }),
+        resolveNumberEvaluation: async () => ({ value: 1 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const firstError = jest.fn();
+        const secondError = jest.fn();
+        const secondDomain = domain + '-second-err';
+        OpenFeature.getClient(domain).addHandler(ProviderEvents.Error, firstError);
+        OpenFeature.getClient(secondDomain).addHandler(ProviderEvents.Error, secondError);
+
+        const waitFirst = OpenFeature.setProviderAndWait(domain, provider);
+        const waitSecond = OpenFeature.setProviderAndWait(secondDomain, provider);
+
+        rejectInit(new Error('init failed'));
+        await expect(waitFirst).rejects.toThrow('init failed');
+        await expect(waitSecond).rejects.toThrow('init failed');
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        expect(OpenFeature.getClient(domain).providerStatus).toEqual(ProviderStatus.ERROR);
+        expect(OpenFeature.getClient(secondDomain).providerStatus).toEqual(ProviderStatus.ERROR);
+        expect(firstError).toHaveBeenCalledTimes(1);
+        expect(secondError).toHaveBeenCalledTimes(1);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('awaits pending initialization on repeated registration of the same binding and on READY-during-init bindings', async () => {
+      let resolveInit!: () => void;
+      const initPromise = new Promise<void>((resolve) => {
+        resolveInit = resolve;
+      });
+      const emitter = new OpenFeatureEventEmitter();
+      const provider: Provider = {
+        metadata: { name: 'early-ready-owned-provider' },
+        runsOn: 'server',
+        emitsLifecycleEvents: true,
+        events: emitter,
+        initialize: jest.fn(() => {
+          emitter.emit(ProviderEvents.Ready);
+          return initPromise;
+        }),
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'a' }),
+        resolveNumberEvaluation: async () => ({ value: 1 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const secondDomain = domain + '-early-ready-second';
+      let nestedSameWait: Promise<void> | undefined;
+      OpenFeature.getClient(domain).addHandler(ProviderEvents.Ready, () => {
+        nestedSameWait = OpenFeature.setProviderAndWait(domain, provider);
+      });
+
+      const firstWait = OpenFeature.setProviderAndWait(domain, provider);
+      const repeatedSameWait = OpenFeature.setProviderAndWait(domain, provider);
+      const secondWait = OpenFeature.setProviderAndWait(secondDomain, provider);
+
+      const racePending = (promise: Promise<void>) =>
+        Promise.race([
+          promise.then(() => 'settled'),
+          new Promise<string>((resolve) => setTimeout(() => resolve('pending'), 10)),
+        ]);
+
+      expect(nestedSameWait).toBeDefined();
+      const statesBeforeResolve = await Promise.all([
+        racePending(firstWait),
+        racePending(repeatedSameWait),
+        racePending(secondWait),
+        racePending(nestedSameWait!),
+      ]);
+      expect(statesBeforeResolve).toEqual(['pending', 'pending', 'pending', 'pending']);
+
+      resolveInit();
+      await Promise.all([firstWait, repeatedSameWait, secondWait, nestedSameWait]);
+      expect(OpenFeature.getClient(domain).providerStatus).toEqual(ProviderStatus.READY);
+      expect(OpenFeature.getClient(secondDomain).providerStatus).toEqual(ProviderStatus.READY);
+    });
+
+    it('does not synthesize Ready for event-owning providers without initialize or on second binding', async () => {
+      const apiReadySpy = jest.fn();
+      const noInitReadySpy = jest.fn();
+      const noInitProvider: Provider = {
+        metadata: { name: 'owned-no-init' },
+        runsOn: 'server',
+        emitsLifecycleEvents: true,
+        events: new OpenFeatureEventEmitter(),
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'a' }),
+        resolveNumberEvaluation: async () => ({ value: 1 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const ownedInitEmitter = new OpenFeatureEventEmitter();
+      const ownedInitProvider: Provider = {
+        metadata: { name: 'owned-second-binding' },
+        runsOn: 'server',
+        emitsLifecycleEvents: true,
+        events: ownedInitEmitter,
+        async initialize() {
+          ownedInitEmitter.emit(ProviderEvents.Ready);
+        },
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'a' }),
+        resolveNumberEvaluation: async () => ({ value: 1 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const domainNoInit = domain + '-owned-no-init';
+      const domainOwnedA = domain + '-owned-a';
+      const domainOwnedB = domain + '-owned-b';
+      OpenFeature.addHandler(ProviderEvents.Ready, apiReadySpy);
+      OpenFeature.getClient(domainNoInit).addHandler(ProviderEvents.Ready, noInitReadySpy);
+
+      await OpenFeature.setProviderAndWait(domainNoInit, noInitProvider);
+      expect(OpenFeature.getClient(domainNoInit).providerStatus).toEqual(ProviderStatus.NOT_READY);
+      expect(noInitReadySpy).not.toHaveBeenCalled();
+
+      await OpenFeature.setProviderAndWait(domainOwnedA, ownedInitProvider);
+      const readyCountAfterFirst = apiReadySpy.mock.calls.length;
+      await OpenFeature.setProviderAndWait(domainOwnedB, ownedInitProvider);
+      expect(OpenFeature.getClient(domainOwnedB).providerStatus).toEqual(ProviderStatus.READY);
+      expect(apiReadySpy).toHaveBeenCalledTimes(readyCountAfterFirst);
+    });
+
+    it('stops forwarding default-provider events when a domain binds its own provider and detaches handlers on clearProviders', async () => {
+      const defaultEmitter = new OpenFeatureEventEmitter();
+      const defaultProvider: Provider = {
+        metadata: { name: 'default-detaching-provider' },
+        runsOn: 'server',
+        emitsLifecycleEvents: true,
+        events: defaultEmitter,
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'a' }),
+        resolveNumberEvaluation: async () => ({ value: 1 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+      const scopedEmitter = new OpenFeatureEventEmitter();
+      const scopedProvider: Provider = {
+        metadata: { name: 'scoped-provider' },
+        runsOn: 'server',
+        emitsLifecycleEvents: true,
+        events: scopedEmitter,
+        resolveBooleanEvaluation: async () => ({ value: false }),
+        resolveStringEvaluation: async () => ({ value: 'b' }),
+        resolveNumberEvaluation: async () => ({ value: 2 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const targetDomain = domain + '-rebound';
+      const domainClientHandler = jest.fn();
+      const apiHandler = jest.fn();
+      const domainClient = OpenFeature.getClient(targetDomain);
+      domainClient.addHandler(ProviderEvents.ConfigurationChanged, domainClientHandler);
+      OpenFeature.addHandler(ProviderEvents.ConfigurationChanged, apiHandler);
+
+      await OpenFeature.setProviderAndWait(defaultProvider);
+      defaultEmitter.emit(ProviderEvents.ConfigurationChanged);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(domainClientHandler).toHaveBeenCalledTimes(1);
+      expect(apiHandler).toHaveBeenCalledTimes(1);
+
+      await OpenFeature.setProviderAndWait(targetDomain, scopedProvider);
+      defaultEmitter.emit(ProviderEvents.ConfigurationChanged);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(domainClientHandler).toHaveBeenCalledTimes(1);
+      expect(apiHandler).toHaveBeenCalledTimes(2);
+
+      await OpenFeature.clearProviders();
+      defaultEmitter.emit(ProviderEvents.ConfigurationChanged);
+      scopedEmitter.emit(ProviderEvents.ConfigurationChanged);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(domainClientHandler).toHaveBeenCalledTimes(1);
+      expect(apiHandler).toHaveBeenCalledTimes(2);
+    });
+
+    it('preserves newer fatal status across legacy bindings and skips detached bindings during Ready settlement', async () => {
+      let resolveInit!: () => void;
+      const initPromise = new Promise<void>((resolve) => {
+        resolveInit = resolve;
+      });
+      const emitter = new OpenFeatureEventEmitter();
+      const provider: Provider = {
+        metadata: { name: 'legacy-handler-mutation-provider' },
+        runsOn: 'server',
+        events: emitter,
+        initialize: jest.fn(() => initPromise),
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'a' }),
+        resolveNumberEvaluation: async () => ({ value: 1 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+      const replacementEmitter = new OpenFeatureEventEmitter();
+      const replacementProvider: Provider = {
+        metadata: { name: 'pending-replacement-provider' },
+        runsOn: 'server',
+        emitsLifecycleEvents: true,
+        events: replacementEmitter,
+        initialize: jest.fn(() => new Promise<void>(() => {})),
+        resolveBooleanEvaluation: async () => ({ value: false }),
+        resolveStringEvaluation: async () => ({ value: 'b' }),
+        resolveNumberEvaluation: async () => ({ value: 2 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const secondDomain = domain + '-fatal-check';
+        const thirdDomain = domain + '-replaced-check';
+        const thirdReady = jest.fn();
+
+        OpenFeature.getClient(thirdDomain).addHandler(ProviderEvents.Ready, thirdReady);
+        OpenFeature.getClient(domain).addHandler(ProviderEvents.Ready, () => {
+          emitter.emit(ProviderEvents.Error, { errorCode: ErrorCode.PROVIDER_FATAL, message: 'fatal during callback' });
+          OpenFeature.setProvider(thirdDomain, replacementProvider);
+        });
+
+        const w1 = OpenFeature.setProviderAndWait(domain, provider);
+        const w2 = OpenFeature.setProviderAndWait(secondDomain, provider);
+        const w3 = OpenFeature.setProviderAndWait(thirdDomain, provider);
+
+        resolveInit();
+        await Promise.all([w1, w2, w3]);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        expect(OpenFeature.getClient(domain).providerStatus).toEqual(ProviderStatus.FATAL);
+        expect(OpenFeature.getClient(secondDomain).providerStatus).toEqual(ProviderStatus.FATAL);
+        expect(OpenFeature.getClient(thirdDomain).providerStatus).toEqual(ProviderStatus.NOT_READY);
+        expect(thirdReady).not.toHaveBeenCalled();
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('suppresses remaining client and API Ready/Error settlement notifications after a handler transitions the domain', async () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const replacementProvider = new MockProvider({
+          name: 'replacement-provider',
+          hasInitialize: true,
+          initDelay: 50,
+        });
+        replacementProvider.initialize = jest.fn(() => new Promise<void>(() => {}));
+
+        // 1. Ready settlement: unbound client handler replaces default provider -> later unbound client & API handlers must not fire
+        let resolveReadyInit!: () => void;
+        const legacyReadyProvider: Provider = {
+          metadata: { name: 'legacy-ready-transition' },
+          runsOn: 'server',
+          events: new OpenFeatureEventEmitter(),
+          initialize: jest.fn(
+            () =>
+              new Promise<void>((resolve) => {
+                resolveReadyInit = resolve;
+              }),
+          ),
+          resolveBooleanEvaluation: async () => ({ value: true }),
+          resolveStringEvaluation: async () => ({ value: 'a' }),
+          resolveNumberEvaluation: async () => ({ value: 1 }),
+          resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+        };
+
+        const unboundA = OpenFeature.getClient(domain + '-unbound-a');
+        const unboundB = OpenFeature.getClient(domain + '-unbound-b');
+        const secondReadySpy = jest.fn();
+        const apiReadySpy = jest.fn();
+
+        unboundA.addHandler(ProviderEvents.Ready, () => {
+          OpenFeature.setProvider(replacementProvider);
+        });
+        unboundB.addHandler(ProviderEvents.Ready, secondReadySpy);
+        OpenFeature.addHandler(ProviderEvents.Ready, apiReadySpy);
+
+        const readyWait = OpenFeature.setProviderAndWait(legacyReadyProvider);
+        resolveReadyInit();
+        await readyWait;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        expect(secondReadySpy).not.toHaveBeenCalled();
+        expect(apiReadySpy).not.toHaveBeenCalled();
+
+        await OpenFeature.clearProviders();
+        OpenFeature.clearHandlers();
+
+        // 2. Error settlement: domain client handler replaces domain provider -> API error handler must not fire for superseded provider
+        let rejectErrorInit!: (err: Error) => void;
+        const legacyErrorProvider: Provider = {
+          metadata: { name: 'legacy-error-transition' },
+          runsOn: 'server',
+          events: new OpenFeatureEventEmitter(),
+          initialize: jest.fn(
+            () =>
+              new Promise<void>((_, reject) => {
+                rejectErrorInit = reject;
+              }),
+          ),
+          resolveBooleanEvaluation: async () => ({ value: true }),
+          resolveStringEvaluation: async () => ({ value: 'a' }),
+          resolveNumberEvaluation: async () => ({ value: 1 }),
+          resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+        };
+
+        const errDomain = domain + '-err-transition';
+        const apiErrorSpy = jest.fn();
+        OpenFeature.getClient(errDomain).addHandler(ProviderEvents.Error, () => {
+          OpenFeature.setProvider(errDomain, replacementProvider);
+        });
+        OpenFeature.addHandler(ProviderEvents.Error, apiErrorSpy);
+
+        const errWait = OpenFeature.setProviderAndWait(errDomain, legacyErrorProvider);
+        rejectErrorInit(new Error('init failed'));
+        await expect(errWait).rejects.toThrow('init failed');
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        expect(apiErrorSpy).not.toHaveBeenCalled();
+      } finally {
+        warnSpy.mockRestore();
+      }
     });
   });
 });

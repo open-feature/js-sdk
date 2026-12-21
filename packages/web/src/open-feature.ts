@@ -378,6 +378,29 @@ export class OpenFeatureAPI
   ): Promise<void> {
     // this should always be set according to the typings, but let's be defensive considering JS
     const providerName = wrapper.provider?.metadata?.name || 'unnamed-provider';
+    const hasContextChangeHandler = typeof wrapper.provider.onContextChange === 'function';
+    const ownsEvents =
+      hasContextChangeHandler &&
+      (typeof this.ownsLifecycleEvents === 'function'
+        ? this.ownsLifecycleEvents(wrapper.provider)
+        : wrapper.provider.emitsLifecycleEvents === true);
+
+    if (hasContextChangeHandler && !ownsEvents) {
+      this._logger.warn(
+        `Provider '${providerName}' relies on deprecated SDK-synthesized context-change lifecycle events; set emitsLifecycleEvents = true and emit PROVIDER_RECONCILING/PROVIDER_CONTEXT_CHANGED/PROVIDER_ERROR during onContextChange() instead.`,
+      );
+    }
+
+    if (ownsEvents) {
+      try {
+        await wrapper.provider.onContextChange?.(oldContext, newContext);
+      } catch (err) {
+        const error = err as Error | undefined;
+        const message = `Error running ${providerName}'s context change handler: ${error?.message}`;
+        this._logger?.error(`${message}`, err);
+      }
+      return;
+    }
 
     try {
       if (typeof wrapper.provider.onContextChange === 'function') {
