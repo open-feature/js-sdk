@@ -982,6 +982,84 @@ describe('Hooks', () => {
     });
   });
 
+  describe('Requirement 4.2.2.2, 4.2.2.3', () => {
+    it('client metadata and provider metadata must be immutable', async () => {
+      const changed: string[] = [];
+      const tryChange = (name: string, change: () => void) => {
+        try {
+          change();
+          changed.push(name);
+        } catch {
+          // expected, the metadata is frozen
+        }
+      };
+
+      await client.getBooleanValue(FLAG_KEY, false, undefined, {
+        hooks: [
+          {
+            after: (hookContext) => {
+              const clientMetadata = hookContext.clientMetadata as {
+                domain?: string;
+                providerMetadata: { name: string };
+              };
+              const providerMetadata = hookContext.providerMetadata as { name: string };
+              tryChange('clientMetadata.domain', () => (clientMetadata.domain = 'changed'));
+              tryChange(
+                'clientMetadata.providerMetadata.name',
+                () => (clientMetadata.providerMetadata.name = 'changed'),
+              );
+              tryChange('providerMetadata.name', () => (providerMetadata.name = 'changed'));
+            },
+          },
+        ],
+      });
+
+      expect(changed).toEqual([]);
+      expect(MOCK_PROVIDER.metadata.name).toEqual('mock-hooks-success');
+    });
+
+    it('metadata nested in the provider metadata must be immutable', async () => {
+      const child = { ...MOCK_PROVIDER, metadata: { name: 'child' } };
+      const parent = { ...MOCK_PROVIDER, metadata: { name: 'parent', child: child.metadata } };
+      await OpenFeature.setProviderAndWait('nested-metadata', parent as unknown as Provider);
+
+      await OpenFeature.getClient('nested-metadata').getBooleanValue(FLAG_KEY, false, undefined, {
+        hooks: [
+          {
+            after: (hookContext) => {
+              (hookContext.providerMetadata as unknown as { child: { name: string } }).child.name = 'changed';
+            },
+          },
+        ],
+      });
+
+      expect(child.metadata.name).toEqual('child');
+    });
+
+    it('a provider name defined as a getter must reach the hooks', async () => {
+      class GetterMetadata {
+        get name() {
+          return 'from-getter';
+        }
+      }
+      const provider = { ...MOCK_PROVIDER, metadata: new GetterMetadata() };
+      await OpenFeature.setProviderAndWait('getter-metadata', provider as unknown as Provider);
+      const names: string[] = [];
+
+      await OpenFeature.getClient('getter-metadata').getBooleanValue(FLAG_KEY, false, undefined, {
+        hooks: [
+          {
+            before: (hookContext) => {
+              names.push(hookContext.providerMetadata.name, hookContext.clientMetadata.providerMetadata.name);
+            },
+          },
+        ],
+      });
+
+      expect(names).toEqual(['from-getter', 'from-getter']);
+    });
+  });
+
   describe('Requirement 4.5.1, 4.5.2, 4.5.3', () => {
     it('HookHints should be passed to each hook', (done) => {
       OpenFeature.setProvider(MOCK_PROVIDER);
