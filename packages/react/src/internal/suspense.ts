@@ -22,7 +22,7 @@ export function suspendUntilInitialized(provider: Provider, client: Client) {
   const statusPromiseRef = globalProviderSuspenseStatus.get(provider);
   if (!statusPromiseRef) {
     // Noop provider is never ready, so we resolve immediately
-    const statusPromise = provider !== NOOP_PROVIDER ? isProviderReady(client) : Promise.resolve();
+    const statusPromise = provider !== NOOP_PROVIDER ? waitForProvider(client) : Promise.resolve();
     globalProviderSuspenseStatus.set(provider, statusPromise);
     // Use will throw the promise and React will trigger a rerender when it's resolved
     use(statusPromise);
@@ -40,14 +40,17 @@ export function suspendUntilInitialized(provider: Provider, client: Client) {
  * @param {Client} client the client to check for readiness
  */
 export function suspendUntilReconciled(client: Client) {
-  use(isProviderReady(client));
+  use(waitForProvider(client, ProviderEvents.ContextChanged));
 }
 
-async function isProviderReady(client: Client) {
+async function waitForProvider(client: Client, contextCompletion?: typeof ProviderEvents.ContextChanged) {
   const controller = new AbortController();
   try {
     return await new Promise((resolve, reject) => {
       client.addHandler(ProviderEvents.Ready, resolve, { signal: controller.signal });
+      if (contextCompletion) {
+        client.addHandler(contextCompletion, resolve, { signal: controller.signal });
+      }
       client.addHandler(ProviderEvents.Error, reject, { signal: controller.signal });
     });
   } finally {

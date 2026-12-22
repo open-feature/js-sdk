@@ -215,6 +215,43 @@ describe('OpenFeatureProvider', () => {
       });
     });
   });
+  describe('suspendWhileReconciling', () => {
+    it('should release suspense for a flag component mounted during reconciliation', async () => {
+      const domain = 'mount-during-reconciliation';
+      const provider = suspendingProvider();
+      let finishContextChange!: () => void;
+      const contextChange = new Promise<void>((resolve) => {
+        finishContextChange = resolve;
+      });
+      jest.spyOn(provider, 'onContextChange').mockReturnValue(contextChange);
+      await OpenFeature.setProviderAndWait(domain, provider);
+
+      const reconciliation = OpenFeature.setContext(domain, { user: 'bob@flags.com', done: true });
+
+      function FlagContent() {
+        const value = useStringFlagValue(SUSPENSE_FLAG_KEY, 'Default value', { suspendWhileReconciling: true });
+        return <div>{value}</div>;
+      }
+
+      render(
+        <OpenFeatureProvider domain={domain}>
+          <React.Suspense fallback={<div>Reconciling</div>}>
+            <FlagContent />
+          </React.Suspense>
+        </OpenFeatureProvider>,
+      );
+      expect(screen.getByText('Reconciling')).toBeInTheDocument();
+
+      await act(async () => {
+        finishContextChange();
+        await reconciliation;
+      });
+      expect(OpenFeature.getClient(domain).providerStatus).toBe('READY');
+      expect(screen.queryByText('Reconciling')).not.toBeInTheDocument();
+      expect(screen.getByText(TARGETED_FLAG_VALUE)).toBeInTheDocument();
+    });
+  });
+
   describe('useMutateContext', () => {
     const MutateButton = ({ setter }: { setter?: (prevContext: EvaluationContext) => EvaluationContext }) => {
       const { setContext } = useContextMutator();
