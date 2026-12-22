@@ -81,6 +81,17 @@ describe('Feature Component', () => {
 
       expect(screen.queryByText(childText)).toBeInTheDocument();
     });
+    it('should render children when flag is missing and defaultValue is true', () => {
+      render(
+        <OpenFeatureProvider domain={EVALUATION}>
+          <FeatureFlag flagKey={MISSING_FLAG_KEY} defaultValue={true}>
+            <ChildComponent />
+          </FeatureFlag>
+        </OpenFeatureProvider>,
+      );
+
+      expect(screen.queryByText(childText)).toBeInTheDocument();
+    });
 
     it('should not show a non-boolean feature flag without match', () => {
       render(
@@ -274,6 +285,28 @@ describe('Feature Component', () => {
       );
 
       expect(screen.queryByText('Static fallback')).toBeInTheDocument();
+      expect(screen.queryByText(childText)).not.toBeInTheDocument();
+    });
+
+    it('should render fallback for a provider error with a true default', () => {
+      const errorProvider = makeProvider();
+      jest.spyOn(errorProvider, 'resolveBooleanEvaluation').mockImplementation(() => {
+        throw new Error('provider unavailable');
+      });
+      OpenFeature.setProvider('error-test', errorProvider);
+
+      const fallback = jest.fn(() => <div>Provider error</div>);
+
+      render(
+        <OpenFeatureProvider domain="error-test">
+          <FeatureFlag flagKey={BOOL_FLAG_KEY} defaultValue={true} fallback={fallback}>
+            <ChildComponent />
+          </FeatureFlag>
+        </OpenFeatureProvider>,
+      );
+
+      expect(fallback).toHaveBeenCalledWith(expect.objectContaining({ errorCode: 'GENERAL' }));
+      expect(screen.getByText('Provider error')).toBeInTheDocument();
       expect(screen.queryByText(childText)).not.toBeInTheDocument();
     });
   });
