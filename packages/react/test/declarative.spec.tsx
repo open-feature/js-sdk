@@ -287,5 +287,27 @@ describe('Feature Component', () => {
       expect(screen.queryByText('Static fallback')).toBeInTheDocument();
       expect(screen.queryByText(childText)).not.toBeInTheDocument();
     });
+
+    it('should render fallback for a provider error with a true default', () => {
+      const errorProvider = makeProvider();
+      jest.spyOn(errorProvider, 'resolveBooleanEvaluation').mockImplementation(() => {
+        throw new Error('provider unavailable');
+      });
+      OpenFeature.setProvider('error-test', errorProvider);
+
+      const fallback = jest.fn(() => <div>Provider error</div>);
+
+      render(
+        <OpenFeatureProvider domain="error-test">
+          <FeatureFlag flagKey={BOOL_FLAG_KEY} defaultValue={true} fallback={fallback}>
+            <ChildComponent />
+          </FeatureFlag>
+        </OpenFeatureProvider>,
+      );
+
+      expect(fallback).toHaveBeenCalledWith(expect.objectContaining({ errorCode: 'GENERAL' }));
+      expect(screen.getByText('Provider error')).toBeInTheDocument();
+      expect(screen.queryByText(childText)).not.toBeInTheDocument();
+    });
   });
 });
