@@ -6,6 +6,7 @@ import * as React from 'react';
 import {
   OpenFeatureProvider,
   useOpenFeatureClient,
+  useOpenFeatureClientStatus,
   useWhenProviderReady,
   useContextMutator,
   useStringFlagValue,
@@ -146,6 +147,51 @@ describe('OpenFeatureProvider', () => {
           undefined,
         );
       });
+    });
+  });
+
+  describe('useOpenFeatureClientStatus', () => {
+    it('should report the new provider status when the domain changes', async () => {
+      const readyDomain = 'client-status-ready';
+      const pendingDomain = 'client-status-pending';
+      await OpenFeature.setProviderAndWait(readyDomain, suspendingProvider());
+
+      const pendingProvider = suspendingProvider();
+      let finishInitialization!: () => void;
+      const initialization = new Promise<void>((resolve) => {
+        finishInitialization = resolve;
+      });
+      jest.spyOn(pendingProvider, 'initialize').mockReturnValue(initialization);
+      const ready = OpenFeature.setProviderAndWait(pendingDomain, pendingProvider);
+
+      const renderStatus = jest.fn();
+
+      function Status() {
+        const status = useOpenFeatureClientStatus();
+        renderStatus(status);
+        return <div role="status">{status}</div>;
+      }
+
+      const app = (domain: string) => (
+        <OpenFeatureProvider domain={domain}>
+          <Status />
+        </OpenFeatureProvider>
+      );
+
+      const { rerender } = render(app(readyDomain));
+      try {
+        expect(screen.getByRole('status')).toHaveTextContent(/^READY$/);
+        renderStatus.mockClear();
+        rerender(app(pendingDomain));
+        expect(renderStatus).toHaveBeenNthCalledWith(1, 'NOT_READY');
+        expect(screen.getByRole('status')).toHaveTextContent(/^NOT_READY$/);
+      } finally {
+        await act(async () => {
+          finishInitialization();
+          await ready;
+        });
+      }
+      expect(screen.getByRole('status')).toHaveTextContent(/^READY$/);
     });
   });
 
