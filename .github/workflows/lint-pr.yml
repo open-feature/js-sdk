@@ -1,0 +1,25 @@
+name: Lint PR
+
+# Runs on pull_request (not pull_request_target) per open-feature/community#586:
+# fork PRs get a read-only token, so the title is validated without posting
+# sticky comments (the check failure carries the error message instead).
+
+on:
+  pull_request:
+    types:
+      - opened
+      - edited
+      - synchronize
+      - reopened
+
+permissions:
+  pull-requests: read
+
+jobs:
+  main:
+    name: Validate PR title
+    runs-on: ubuntu-latest
+    steps:
+      - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
