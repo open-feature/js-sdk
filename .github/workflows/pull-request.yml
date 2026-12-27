@@ -3,8 +3,7 @@ name: Pull Request
 # Runs on pull_request (not pull_request_target) per open-feature/community#586:
 # fork PRs get a read-only token, so PR sanity checks run without posting
 # sticky comments or running component-owners (this repo has no
-# component_owners.yml). Calling the local reusable workflow preserves the
-# `pr-checks / PR Sanity Checks` status check name required by the org ruleset.
+# component_owners.yml).
 
 on:
   pull_request:
@@ -20,4 +19,25 @@ permissions:
 
 jobs:
   pr-checks:
-    uses: ./.github/workflows/pr-checks-reusable.yml
+    name: PR Sanity Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Skip for merge queue
+        if: github.event_name == 'merge_group'
+        run: echo "PR checks do not apply to merge_group; passing required check."
+
+      - uses: amannn/action-semantic-pull-request@66e72920af32222769c386d81f89656ebcb6d6d5 # v6.1.4
+        if: github.event_name != 'merge_group'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # an empty squash-merged commit is attributed by release-please to every package
+      - name: Require changed files
+        if: github.event_name != 'merge_group'
+        env:
+          CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+        run: |
+          if [ "$CHANGED_FILES" -eq 0 ]; then
+            echo "::error::This pull request changes no files; close it instead of merging."
+            exit 1
+          fi
