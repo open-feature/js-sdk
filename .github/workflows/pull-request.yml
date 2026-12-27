@@ -1,22 +1,23 @@
 name: Pull Request
 
+# Runs on pull_request (not pull_request_target) per open-feature/community#586:
+# fork PRs get a read-only token, so PR sanity checks run without posting
+# sticky comments or running component-owners (this repo has no
+# component_owners.yml). Calling the local reusable workflow preserves the
+# `pr-checks / PR Sanity Checks` status check name required by the org ruleset.
+
 on:
-  pull_request_target:
+  pull_request:
     types:
       - opened
       - edited
       - synchronize
       - reopened
+  merge_group:
+
+permissions:
+  pull-requests: read
 
 jobs:
   pr-checks:
-    uses: open-feature/.github/.github/workflows/pr-checks.yml@ce08d12fe76df42671d9fe1c4ef973c6f9ca71ec # main
-    permissions:
-      pull-requests: write
-
-  component-owners:
-    uses: open-feature/.github/.github/workflows/component-owners.yml@main
-    permissions:
-      contents: read
-      issues: write
-      pull-requests: write
+    uses: ./.github/workflows/pr-checks-reusable.yml
