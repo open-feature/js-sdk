@@ -133,4 +133,24 @@ describe('OpenFeatureModule', () => {
       await moduleWithoutProvidersRef.close();
     });
   });
+
+  describe('context', () => {
+    let moduleWithContextRef: TestingModule;
+    const context = { targetingKey: 'global-context-user', region: 'eu' };
+
+    beforeAll(async () => {
+      moduleWithContextRef = await Test.createTestingModule({
+        imports: [OpenFeatureModule.forRoot({ context })],
+      }).compile();
+    });
+
+    it('should set the global evaluation context', async () => {
+      expect(OpenFeature.getContext()).toEqual(context);
+    });
+
+    afterAll(async () => {
+      await moduleWithContextRef.close();
+      OpenFeature.setContext({});
+    });
+  });
 });

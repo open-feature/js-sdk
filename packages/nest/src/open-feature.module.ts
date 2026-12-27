@@ -39,6 +39,10 @@ export class OpenFeatureModule {
       OpenFeature.addHooks(...options.hooks);
     }
 
+    if (options.context) {
+      OpenFeature.setContext(options.context);
+    }
+
     options.handlers?.forEach(([event, handler]) => {
       OpenFeature.addHandler(event, handler);
     });
