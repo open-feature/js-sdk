@@ -109,6 +109,23 @@ describe('Feature Component', () => {
       screen.debug();
     });
 
+    it('renders the fallback when an object flag is compared with an empty array', () => {
+      const provider = new TypedInMemoryProvider({
+        shape: { variants: { default: {} }, defaultVariant: 'default', disabled: false },
+      });
+      OpenFeature.setProvider(EVALUATION, provider);
+
+      render(
+        <OpenFeatureProvider domain={EVALUATION}>
+          <FeatureFlag flagKey="shape" defaultValue={[]} matchValue={[]} fallback={<div>Fallback</div>}>
+            <ChildComponent />
+          </FeatureFlag>
+        </OpenFeatureProvider>,
+      );
+
+      expect(screen.getByText('Fallback')).toBeInTheDocument();
+    });
+
     it('should handle showing multivariate flags with string match', () => {
       render(
         <OpenFeatureProvider domain={EVALUATION}>

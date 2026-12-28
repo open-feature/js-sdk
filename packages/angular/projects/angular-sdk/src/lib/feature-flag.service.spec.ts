@@ -273,6 +273,20 @@ describe('FeatureFlagService', () => {
       expect(valueElement?.textContent).toBe('👍');
     });
 
+    it('emits an update when the same variant changes from an array to an object', async () => {
+      const config = (value: JsonValue) => ({
+        shape: { variants: { default: value }, defaultVariant: 'default' as const, disabled: false },
+      });
+      await createTestingModule({ flagConfiguration: config([]) });
+      const values: JsonValue[] = [];
+      const subscription = service.getObjectDetails('shape', {}).subscribe(({ value }) => values.push(value));
+
+      await currentProvider.putConfiguration(config({}));
+      subscription.unsubscribe();
+
+      expect(values).toStrictEqual([[], {}]);
+    });
+
     it('should not update when flag config changes and updateOnConfigurationChanged is false', async () => {
       await createTestingModule({
         flagConfiguration: {
