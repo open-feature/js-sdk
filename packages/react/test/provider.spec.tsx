@@ -1,5 +1,5 @@
 import type { EvaluationContext } from '@openfeature/web-sdk';
-import { TypedInMemoryProvider, OpenFeature, ProviderEvents } from '@openfeature/web-sdk';
+import { TypedInMemoryProvider, OpenFeature, ProviderEvents, ProviderStatus } from '@openfeature/web-sdk';
 import '@testing-library/jest-dom'; // see: https://testing-library.com/docs/react-testing-library/setup
 import { render, renderHook, screen, waitFor, fireEvent, act } from '@testing-library/react';
 import * as React from 'react';
@@ -184,6 +184,65 @@ describe('OpenFeatureProvider', () => {
         expect(screen.queryByText(FALLBACK)).toBeInTheDocument();
         // eventually we should the value
         await waitFor(() => expect(screen.queryByText('👍')).toBeVisible(), { timeout: DELAY * 2 });
+      });
+
+      it.each([false, true])('resumes Suspense after initialization (provider owns events: %s)', async (ownsEvents) => {
+        const domain = ownsEvents ? 'provider-owned-ready' : 'sdk-owned-ready';
+        let finishInitialization!: () => void;
+        const initialization = new Promise<void>((resolve) => {
+          finishInitialization = resolve;
+        });
+
+        class DeferredProvider extends TypedInMemoryProvider {
+          get emitsLifecycleEvents(): boolean {
+            return ownsEvents;
+          }
+
+          async initialize(): Promise<void> {
+            await initialization;
+            if (ownsEvents) {
+              this.events.emit(ProviderEvents.Ready);
+            }
+          }
+        }
+
+        function Flag() {
+          return <>{useStringFlagValue('greeting', 'default value', { suspendUntilReady: true })}</>;
+        }
+
+        const readyHandler = jest.fn();
+        const client = OpenFeature.getClient(domain);
+        const ready = OpenFeature.setProviderAndWait(
+          domain,
+          new DeferredProvider({
+            greeting: { disabled: false, variants: { enabled: 'hello from provider' }, defaultVariant: 'enabled' },
+          }),
+        );
+        client.addHandler(ProviderEvents.Ready, readyHandler);
+
+        render(
+          <OpenFeatureProvider domain={domain}>
+            <React.Suspense fallback={<div>loading provider</div>}>
+              <Flag />
+            </React.Suspense>
+          </OpenFeatureProvider>,
+        );
+
+        expect(screen.queryByText('loading provider')).not.toBeNull();
+        expect(screen.queryByText('default value')).toBeNull();
+        expect(client.providerStatus).toBe(ProviderStatus.NOT_READY);
+        expect(readyHandler).not.toHaveBeenCalled();
+
+        await act(async () => {
+          finishInitialization();
+          await ready;
+        });
+
+        expect(await screen.findByText('hello from provider')).toBeTruthy();
+        expect(screen.queryByText('loading provider')).toBeNull();
+        expect(client.providerStatus).toBe(ProviderStatus.READY);
+        expect(readyHandler).toHaveBeenCalledTimes(1);
+        client.removeHandler(ProviderEvents.Ready, readyHandler);
       });
     });
 
