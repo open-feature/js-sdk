@@ -284,9 +284,29 @@ export abstract class OpenFeatureCommonAPI<
         continue;
       }
       // fetch the most recent event emitters, some may have been added during init
-      for (const emitter of this.getAssociatedEventEmitters(boundDomain)) {
+      const emitterEntries: Array<[string | undefined, GenericEventEmitter<AnyProviderEvent> | undefined]> =
+        boundDomain === undefined
+          ? [
+              ...[...this._clientEvents.keys()]
+                .filter(isDefined)
+                .filter((name) => !this._domainScopedProviders.has(name))
+                .map<[string, GenericEventEmitter<AnyProviderEvent> | undefined]>((name) => [
+                  name,
+                  this._clientEvents.get(name),
+                ]),
+              [undefined, this._clientEvents.get(undefined)],
+            ]
+          : [[boundDomain, this.buildAndCacheEventEmitterForClient(boundDomain)]];
+      for (const [emitterDomain, emitter] of emitterEntries) {
         if (!this.isActiveWrapper(boundDomain, activeWrapper)) {
           break;
+        }
+        if (
+          boundDomain === undefined &&
+          emitterDomain !== undefined &&
+          this._domainScopedProviders.has(emitterDomain)
+        ) {
+          continue;
         }
         emitter?.emit(eventType, { clientName: boundDomain, domain: boundDomain, providerName, ...extraDetails });
       }

@@ -1222,5 +1222,61 @@ describe('Events', () => {
         warnSpy.mockRestore();
       }
     });
+
+    it('skips unbound clients that become domain-scoped mid-loop during default provider settlement', async () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const clientADomain = domain + '-default-rebind-a';
+        const clientBDomain = domain + '-default-rebind-b';
+        let resolveDefaultInit!: () => void;
+        const defaultProvider: Provider = {
+          metadata: { name: 'default-rebind-provider' },
+          runsOn: 'server',
+          events: new OpenFeatureEventEmitter(),
+          initialize: () =>
+            new Promise<void>((resolve) => {
+              resolveDefaultInit = resolve;
+            }),
+          resolveBooleanEvaluation: async () => ({ value: true }),
+          resolveStringEvaluation: async () => ({ value: 'default' }),
+          resolveNumberEvaluation: async () => ({ value: 0 }),
+          resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+        };
+        let resolvePendingDomainInit: (() => void) | undefined;
+        const pendingDomainProvider: Provider = {
+          metadata: { name: 'pending-domain-provider' },
+          runsOn: 'server',
+          events: new OpenFeatureEventEmitter(),
+          initialize: () =>
+            new Promise<void>((resolve) => {
+              resolvePendingDomainInit = resolve;
+            }),
+          resolveBooleanEvaluation: async () => ({ value: false }),
+          resolveStringEvaluation: async () => ({ value: 'pending' }),
+          resolveNumberEvaluation: async () => ({ value: 1 }),
+          resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+        };
+
+        const clientAReadySpy = jest.fn(() => {
+          OpenFeature.setProvider(clientBDomain, pendingDomainProvider);
+        });
+        const clientBReadySpy = jest.fn();
+        OpenFeature.getClient(clientADomain).addHandler(ProviderEvents.Ready, clientAReadySpy);
+        OpenFeature.getClient(clientBDomain).addHandler(ProviderEvents.Ready, clientBReadySpy);
+
+        const defaultWait = OpenFeature.setProviderAndWait(defaultProvider);
+        resolveDefaultInit();
+        await defaultWait;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        expect(clientAReadySpy).toHaveBeenCalledTimes(1);
+        expect(clientBReadySpy).not.toHaveBeenCalled();
+
+        resolvePendingDomainInit?.();
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
   });
 });
