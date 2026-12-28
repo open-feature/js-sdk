@@ -278,8 +278,9 @@ describe('FeatureFlagService', () => {
         shape: { variants: { default: value }, defaultVariant: 'default' as const, disabled: false },
       });
       await createTestingModule({ flagConfiguration: config([]) });
+      const flagService = TestBed.inject(FeatureFlagService);
       const values: JsonValue[] = [];
-      const subscription = service.getObjectDetails('shape', {}).subscribe(({ value }) => values.push(value));
+      const subscription = flagService.getObjectDetails('shape', {}).subscribe(({ value }) => values.push(value));
 
       await currentProvider.putConfiguration(config({}));
       subscription.unsubscribe();
