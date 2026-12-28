@@ -44,7 +44,7 @@
 
 ### Requirements
 
-- Node.js version 18+
+- Node.js version 20+
 
 ### Install
 
