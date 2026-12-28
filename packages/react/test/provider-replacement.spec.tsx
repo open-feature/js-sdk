@@ -226,3 +226,43 @@ it('shares a single readiness subscription across clients on the same domain', a
   }
   expect(screen.getAllByText('ready')).toHaveLength(2);
 });
+
+it('does not suspend when a mounted consumer switches to an already ready client', async () => {
+  const startingDomain = 'switch-from-pending';
+  const readyDomain = 'switch-to-ready';
+  let finish!: () => void;
+  class Deferred extends TypedInMemoryProvider {
+    initialize() {
+      return new Promise<void>((resolve) => {
+        finish = resolve;
+      });
+    }
+  }
+  await OpenFeature.setProviderAndWait(readyDomain, new TypedInMemoryProvider({}));
+  const started = OpenFeature.setProviderAndWait(startingDomain, new Deferred({}));
+  function Gate({ suspendUntilReady }: { suspendUntilReady: boolean }) {
+    return <span>{useWhenProviderReady({ suspendUntilReady }) ? 'ready' : 'pending'}</span>;
+  }
+  function boundary(domain: string, suspendUntilReady: boolean) {
+    return (
+      <OpenFeatureProvider domain={domain}>
+        <React.Suspense fallback={<span>waiting</span>}>
+          <Gate suspendUntilReady={suspendUntilReady} />
+        </React.Suspense>
+      </OpenFeatureProvider>
+    );
+  }
+  const view = render(boundary(startingDomain, false));
+  try {
+    expect(screen.getByText('pending')).toBeVisible();
+    view.rerender(boundary(readyDomain, true));
+    expect(screen.queryByText('waiting')).not.toBeInTheDocument();
+    expect(screen.getByText('ready')).toBeVisible();
+  } finally {
+    view.unmount();
+    await act(async () => {
+      finish();
+      await started;
+    });
+  }
+});

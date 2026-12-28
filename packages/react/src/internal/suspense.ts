@@ -1,5 +1,5 @@
 import type { Client, Provider } from '@openfeature/web-sdk';
-import { NOOP_PROVIDER, ProviderEvents } from '@openfeature/web-sdk';
+import { NOOP_PROVIDER, ProviderEvents, ProviderStatus } from '@openfeature/web-sdk';
 import { use } from './use';
 
 // Clients on the same domain share an event emitter. Cache pending waits outside
@@ -16,6 +16,11 @@ const noopReady = Promise.resolve();
  * @param {Client} client the client to check for readiness
  */
 export function suspendUntilInitialized(provider: Provider, client: Client) {
+  // A render can see status from the previous client until its effects commit.
+  if (client.providerStatus !== ProviderStatus.NOT_READY) {
+    return;
+  }
+
   // The noop provider never becomes ready. Reuse one resolved promise across renders.
   if (provider === NOOP_PROVIDER) {
     use(noopReady);
