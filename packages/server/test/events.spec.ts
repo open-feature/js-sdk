@@ -1261,21 +1261,82 @@ describe('Events', () => {
           OpenFeature.setProvider(clientBDomain, pendingDomainProvider);
         });
         const clientBReadySpy = jest.fn();
+        const defaultReadySpy = jest.fn();
+        const apiReadySpy = jest.fn();
         OpenFeature.getClient(clientADomain).addHandler(ProviderEvents.Ready, clientAReadySpy);
         OpenFeature.getClient(clientBDomain).addHandler(ProviderEvents.Ready, clientBReadySpy);
+        OpenFeature.getClient().addHandler(ProviderEvents.Ready, defaultReadySpy);
+        OpenFeature.addHandler(ProviderEvents.Ready, apiReadySpy);
 
-        const defaultWait = OpenFeature.setProviderAndWait(defaultProvider);
-        resolveDefaultInit();
-        await defaultWait;
+        try {
+          const defaultWait = OpenFeature.setProviderAndWait(defaultProvider);
+          resolveDefaultInit();
+          await defaultWait;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+
+          expect(clientAReadySpy).toHaveBeenCalledTimes(1);
+          expect(clientBReadySpy).not.toHaveBeenCalled();
+          expect(defaultReadySpy).toHaveBeenCalledTimes(1);
+          expect(apiReadySpy).toHaveBeenCalledTimes(1);
+
+          resolvePendingDomainInit?.();
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        } finally {
+          OpenFeature.removeHandler(ProviderEvents.Ready, apiReadySpy);
+        }
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('stops remaining Ready settlement notifications if an earlier handler transitions bindings to FATAL', async () => {
+      const domainA = 'legacy-fatal-settlement-a';
+      const domainB = 'legacy-fatal-settlement-b';
+      const events = new OpenFeatureEventEmitter();
+      let resolveInit!: () => void;
+      const provider: Provider = {
+        metadata: { name: 'legacy-fatal-settlement-provider' },
+        runsOn: 'server',
+        events,
+        initialize: () =>
+          new Promise<void>((resolve) => {
+            resolveInit = resolve;
+          }),
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'ok' }),
+        resolveNumberEvaluation: async () => ({ value: 0 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const clientAReadySpy = jest.fn(() => {
+        events.emit(ProviderEvents.Error, {
+          message: 'fatal during ready settlement',
+          errorCode: ErrorCode.PROVIDER_FATAL,
+        });
+      });
+      const clientBReadySpy = jest.fn();
+      const apiReadySpy = jest.fn();
+      const clientBErrorSpy = jest.fn();
+      OpenFeature.getClient(domainA).addHandler(ProviderEvents.Ready, clientAReadySpy);
+      OpenFeature.getClient(domainB).addHandler(ProviderEvents.Ready, clientBReadySpy);
+      OpenFeature.getClient(domainB).addHandler(ProviderEvents.Error, clientBErrorSpy);
+      OpenFeature.addHandler(ProviderEvents.Ready, apiReadySpy);
+
+      try {
+        const waitA = OpenFeature.setProviderAndWait(domainA, provider);
+        const waitB = OpenFeature.setProviderAndWait(domainB, provider);
+        resolveInit();
+        await Promise.all([waitA, waitB]);
         await new Promise((resolve) => setTimeout(resolve, 10));
 
         expect(clientAReadySpy).toHaveBeenCalledTimes(1);
         expect(clientBReadySpy).not.toHaveBeenCalled();
-
-        resolvePendingDomainInit?.();
-        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(apiReadySpy).not.toHaveBeenCalled();
+        expect(clientBErrorSpy).toHaveBeenCalledTimes(1);
+        expect(OpenFeature.getClient(domainA).providerStatus).toBe(ProviderStatus.FATAL);
+        expect(OpenFeature.getClient(domainB).providerStatus).toBe(ProviderStatus.FATAL);
       } finally {
-        warnSpy.mockRestore();
+        OpenFeature.removeHandler(ProviderEvents.Ready, apiReadySpy);
       }
     });
   });

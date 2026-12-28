@@ -280,7 +280,9 @@ export abstract class OpenFeatureCommonAPI<
     }
     const extraDetails = eventType === AllProviderEvents.Error ? { message } : {};
     for (const [boundDomain, activeWrapper] of activeBindings) {
-      if (!this.isActiveWrapper(boundDomain, activeWrapper)) {
+      const isCurrentSettlement = () =>
+        this.isActiveWrapper(boundDomain, activeWrapper) && activeWrapper.status === status;
+      if (!isCurrentSettlement()) {
         continue;
       }
       // fetch the most recent event emitters, some may have been added during init
@@ -298,7 +300,7 @@ export abstract class OpenFeatureCommonAPI<
             ]
           : [[boundDomain, this.buildAndCacheEventEmitterForClient(boundDomain)]];
       for (const [emitterDomain, emitter] of emitterEntries) {
-        if (!this.isActiveWrapper(boundDomain, activeWrapper)) {
+        if (!isCurrentSettlement()) {
           break;
         }
         if (
@@ -310,7 +312,7 @@ export abstract class OpenFeatureCommonAPI<
         }
         emitter?.emit(eventType, { clientName: boundDomain, domain: boundDomain, providerName, ...extraDetails });
       }
-      if (!this.isActiveWrapper(boundDomain, activeWrapper)) {
+      if (!isCurrentSettlement()) {
         continue;
       }
       this._apiEmitter?.emit(eventType, {
