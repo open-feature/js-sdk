@@ -827,6 +827,23 @@ describe('Hooks', () => {
 
       expect(names).toEqual(['from-getter', 'from-getter']);
     });
+
+    it('provider metadata must not be read without hooks', async () => {
+      const metadata = jest.fn(() => ({ name: 'counted' }));
+      const provider = {
+        get metadata() {
+          return metadata();
+        },
+        resolveBooleanEvaluation: MOCK_PROVIDER.resolveBooleanEvaluation,
+      };
+      await OpenFeature.setProviderAndWait('counted-metadata', provider as unknown as Provider);
+      OpenFeature.clearHooks();
+      metadata.mockClear();
+
+      OpenFeature.getClient('counted-metadata').getBooleanValue(FLAG_KEY, false);
+
+      expect(metadata).not.toHaveBeenCalled();
+    });
   });
 
   describe('Requirement 4.5.1, 4.5.2, 4.5.3', () => {
