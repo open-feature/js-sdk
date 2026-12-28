@@ -1339,5 +1339,85 @@ describe('Events', () => {
         OpenFeature.removeHandler(ProviderEvents.Ready, apiReadySpy);
       }
     });
+
+    it('suppresses duplicate Ready settlement when an earlier handler emits Error then Ready', async () => {
+      const domainA = 'legacy-roundtrip-a';
+      const domainB = 'legacy-roundtrip-b';
+      const events = new OpenFeatureEventEmitter();
+      let resolveInit!: () => void;
+      const provider: Provider = {
+        metadata: { name: 'legacy-roundtrip-provider' },
+        runsOn: 'server',
+        events,
+        initialize: () =>
+          new Promise<void>((resolve) => {
+            resolveInit = resolve;
+          }),
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'ok' }),
+        resolveNumberEvaluation: async () => ({ value: 0 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const clientAReadySpy = jest.fn();
+      clientAReadySpy.mockImplementationOnce(() => {
+        events.emit(ProviderEvents.Error, { message: 'transient error' });
+        events.emit(ProviderEvents.Ready);
+      });
+      const clientBReadySpy = jest.fn();
+      OpenFeature.getClient(domainA).addHandler(ProviderEvents.Ready, clientAReadySpy);
+      OpenFeature.getClient(domainB).addHandler(ProviderEvents.Ready, clientBReadySpy);
+
+      const waitA = OpenFeature.setProviderAndWait(domainA, provider);
+      const waitB = OpenFeature.setProviderAndWait(domainB, provider);
+      resolveInit();
+      await Promise.all([waitA, waitB]);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      // Once from the provider's own Ready event; settlement must not emit a duplicate Ready to domainB.
+      expect(clientBReadySpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not forward default-provider events to a client rebound during dispatch', async () => {
+      const domainA = 'default-forward-rebind-a';
+      const domainB = 'default-forward-rebind-b';
+      const events = new OpenFeatureEventEmitter();
+      const defaultProvider: Provider = {
+        metadata: { name: 'default-forward-provider' },
+        runsOn: 'server',
+        events,
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'default' }),
+        resolveNumberEvaluation: async () => ({ value: 0 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+      const replacementProvider: Provider = {
+        metadata: { name: 'replacement-forward-provider' },
+        runsOn: 'server',
+        events: new OpenFeatureEventEmitter(),
+        initialize: () => new Promise<void>(() => {}),
+        resolveBooleanEvaluation: async () => ({ value: false }),
+        resolveStringEvaluation: async () => ({ value: 'replacement' }),
+        resolveNumberEvaluation: async () => ({ value: 1 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const clientAReadySpy = jest.fn(() => {
+        OpenFeature.setProvider(domainB, replacementProvider);
+      });
+      const clientBReadySpy = jest.fn();
+      OpenFeature.getClient(domainA).addHandler(ProviderEvents.Ready, clientAReadySpy);
+      OpenFeature.getClient(domainB).addHandler(ProviderEvents.Ready, clientBReadySpy);
+
+      await OpenFeature.setProviderAndWait(defaultProvider);
+      clientAReadySpy.mockClear();
+      clientBReadySpy.mockClear();
+
+      events.emit(ProviderEvents.Ready);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(clientAReadySpy).toHaveBeenCalledTimes(1);
+      expect(clientBReadySpy).not.toHaveBeenCalled();
+    });
   });
 });

@@ -244,6 +244,83 @@ describe('OpenFeatureProvider', () => {
         expect(readyHandler).toHaveBeenCalledTimes(1);
         client.removeHandler(ProviderEvents.Ready, readyHandler);
       });
+
+      it('delivers initialization Ready and resumes Suspense when another domain starts reconciliation during settlement', async () => {
+        const domainA = 'legacy-reconcile-settlement-a';
+        const domainB = 'legacy-reconcile-settlement-b';
+        let finishInitialization!: () => void;
+        const initialization = new Promise<void>((resolve) => {
+          finishInitialization = resolve;
+        });
+        let finishReconciliation!: () => void;
+        const reconciliation = new Promise<void>((resolve) => {
+          finishReconciliation = resolve;
+        });
+
+        class DeferredLegacyProvider extends TypedInMemoryProvider {
+          get emitsLifecycleEvents(): boolean {
+            return false;
+          }
+
+          async initialize(): Promise<void> {
+            await initialization;
+          }
+
+          async onContextChange(): Promise<void> {
+            await reconciliation;
+          }
+        }
+
+        function Flag() {
+          return <>{useStringFlagValue('greeting', 'default value', { suspendUntilReady: true })}</>;
+        }
+
+        const provider = new DeferredLegacyProvider({
+          greeting: { disabled: false, variants: { enabled: 'hello during reconcile' }, defaultVariant: 'enabled' },
+        });
+        const clientA = OpenFeature.getClient(domainA);
+        const clientB = OpenFeature.getClient(domainB);
+        const domainAReadyHandler = jest.fn(() => {
+          void OpenFeature.setContext(domainB, { triggered: true });
+        });
+        const domainBReadyHandler = jest.fn();
+
+        const readyA = OpenFeature.setProviderAndWait(domainA, provider);
+        const readyB = OpenFeature.setProviderAndWait(domainB, provider);
+        clientA.addHandler(ProviderEvents.Ready, domainAReadyHandler);
+        clientB.addHandler(ProviderEvents.Ready, domainBReadyHandler);
+
+        render(
+          <OpenFeatureProvider domain={domainB}>
+            <React.Suspense fallback={<div>loading provider</div>}>
+              <Flag />
+            </React.Suspense>
+          </OpenFeatureProvider>,
+        );
+
+        expect(screen.queryByText('loading provider')).not.toBeNull();
+        expect(clientB.providerStatus).toBe(ProviderStatus.NOT_READY);
+
+        await act(async () => {
+          finishInitialization();
+          await Promise.all([readyA, readyB]);
+        });
+
+        expect(await screen.findByText('hello during reconcile')).toBeTruthy();
+        expect(screen.queryByText('loading provider')).toBeNull();
+        expect(domainAReadyHandler).toHaveBeenCalledTimes(1);
+        expect(domainBReadyHandler).toHaveBeenCalledTimes(1);
+        expect(clientB.providerStatus).toBe(ProviderStatus.RECONCILING);
+
+        await act(async () => {
+          finishReconciliation();
+          await reconciliation;
+        });
+
+        expect(clientB.providerStatus).toBe(ProviderStatus.READY);
+        clientA.removeHandler(ProviderEvents.Ready, domainAReadyHandler);
+        clientB.removeHandler(ProviderEvents.Ready, domainBReadyHandler);
+      });
     });
 
     describe('suspendUntilReady=false', () => {

@@ -27,6 +27,7 @@ type AnyProviderStatus = ClientProviderStatus | ServerProviderStatus;
  */
 export class ProviderWrapper<P extends CommonProvider<AnyProviderStatus>, S extends AnyProviderStatus> {
   private _pendingContextChanges = 0;
+  private _settlementEpoch = 0;
   private readonly _statusListeners: [AllProviderEvents, EventHandler][] = [];
 
   constructor(
@@ -44,6 +45,7 @@ export class ProviderWrapper<P extends CommonProvider<AnyProviderStatus>, S exte
       // These casts are due to the face we don't "know" what status enum we are dealing with here (client or server).
       // We could abstract this an implement it in the client/server libs to fix this, but the value is low.
       this._status = _statusEnumType.READY as S;
+      this._settlementEpoch++;
     });
     addStatusListener(AllProviderEvents.Stale, () => {
       this._status = _statusEnumType.STALE as S;
@@ -54,6 +56,7 @@ export class ProviderWrapper<P extends CommonProvider<AnyProviderStatus>, S exte
       } else {
         this._status = _statusEnumType.ERROR as S;
       }
+      this._settlementEpoch++;
     });
     addStatusListener(AllProviderEvents.ContextChanged, () => {
       this._status = _statusEnumType.READY as S;
@@ -85,6 +88,15 @@ export class ProviderWrapper<P extends CommonProvider<AnyProviderStatus>, S exte
 
   set status(status: S) {
     this._status = status;
+  }
+
+  get settlementEpoch(): number {
+    return this._settlementEpoch;
+  }
+
+  advanceSettlementEpoch(): number {
+    this._settlementEpoch++;
+    return this._settlementEpoch;
   }
 
   get allContextChangesSettled() {
@@ -274,14 +286,17 @@ export abstract class OpenFeatureCommonAPI<
     message?: string,
   ): void {
     const activeBindings = this.getActiveBindingsForProvider(provider);
+    const expectedEpochs = new Map<ProviderWrapper<P, AnyProviderStatus>, number>();
     // Apply statuses across all active bindings first so newer events emitted by handlers are preserved.
     for (const [, activeWrapper] of activeBindings) {
       activeWrapper.status = status;
+      expectedEpochs.set(activeWrapper, activeWrapper.advanceSettlementEpoch());
     }
     const extraDetails = eventType === AllProviderEvents.Error ? { message } : {};
     for (const [boundDomain, activeWrapper] of activeBindings) {
+      const expectedEpoch = expectedEpochs.get(activeWrapper);
       const isCurrentSettlement = () =>
-        this.isActiveWrapper(boundDomain, activeWrapper) && activeWrapper.status === status;
+        this.isActiveWrapper(boundDomain, activeWrapper) && activeWrapper.settlementEpoch === expectedEpoch;
       if (!isCurrentSettlement()) {
         continue;
       }
@@ -550,20 +565,22 @@ export abstract class OpenFeatureCommonAPI<
     const newClientHandlers = Object.values(AllProviderEvents).map<[AllProviderEvents, EventHandler, P]>(
       (eventType) => {
         const handler = async (details?: EventDetails) => {
-          // Skip emitters captured at default-provider registration whose domains have since bound their own provider.
-          const targetEmitters =
-            domain === undefined
-              ? emitters.filter((emitter) => {
-                  for (const boundDomain of this._domainScopedProviders.keys()) {
-                    if (this._clientEvents.get(boundDomain) === emitter) {
-                      return false;
-                    }
-                  }
-                  return true;
-                })
-              : emitters;
-          // on each event type, fire the associated handlers
-          targetEmitters.forEach((emitter) => {
+          const isEmitterDomainScoped = (emitter: GenericEventEmitter<AnyProviderEvent> | undefined): boolean => {
+            if (domain !== undefined || !emitter) {
+              return false;
+            }
+            for (const boundDomain of this._domainScopedProviders.keys()) {
+              if (this._clientEvents.get(boundDomain) === emitter) {
+                return true;
+              }
+            }
+            return false;
+          };
+          // Re-check each emitter immediately before emitting in case an earlier handler binds a domain mid-dispatch.
+          emitters.forEach((emitter) => {
+            if (isEmitterDomainScoped(emitter)) {
+              return;
+            }
             emitter?.emit(eventType, {
               ...details,
               clientName: domain,
