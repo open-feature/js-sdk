@@ -201,24 +201,27 @@ export class OpenFeatureAPI
 
   private bindProvider(domain: string | undefined, provider?: Provider) {
     const previous = this.getProviderForClient(domain);
-    const initialization = this.setAwaitableProvider(domain, provider);
-    // The new binding is installed synchronously. Ready/Error only fire after initialization,
-    // so mounted consumers otherwise miss the transition to NOT_READY.
-    if (previous !== this.getProviderForClient(domain)) {
-      for (const emitter of this.getAssociatedEventEmitters(domain)) {
-        if (!emitter) continue;
-        const handlers = this.providerChangeHandlers.get(emitter);
-        if (!handlers) continue;
-        for (const handler of [...handlers]) {
-          try {
-            handler();
-          } catch (error) {
-            this._logger.error('Error running provider change handler:', error);
+    try {
+      return this.setAwaitableProvider(domain, provider);
+    } finally {
+      // Closing the old provider can throw after the new binding is already visible.
+      // The new binding is installed synchronously. Ready/Error only fire after initialization,
+      // so mounted consumers otherwise miss the transition to NOT_READY.
+      if (previous !== this.getProviderForClient(domain)) {
+        for (const emitter of this.getAssociatedEventEmitters(domain)) {
+          if (!emitter) continue;
+          const handlers = this.providerChangeHandlers.get(emitter);
+          if (!handlers) continue;
+          for (const handler of [...handlers]) {
+            try {
+              handler();
+            } catch (error) {
+              this._logger.error('Error running provider change handler:', error);
+            }
           }
         }
       }
     }
-    return initialization;
   }
 
   /**

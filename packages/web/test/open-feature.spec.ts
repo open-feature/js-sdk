@@ -59,6 +59,26 @@ describe('OpenFeature', () => {
     }
   });
 
+  it('notifies clients when closing the previous provider throws synchronously', async () => {
+    const domain = 'throwing-close';
+    const previous = mockProvider();
+    previous.onClose = () => {
+      throw new Error('cleanup failed');
+    };
+    await OpenFeature.setProviderAndWait(domain, previous);
+    const client = OpenFeature.getClient(domain);
+    const changed = jest.fn(() => client.providerStatus);
+    const unsubscribe = client.onProviderChange?.(changed);
+    try {
+      const next = mockProvider();
+      expect(() => OpenFeature.setProvider(domain, next)).toThrow('cleanup failed');
+      expect(OpenFeature.getProvider(domain)).toBe(next);
+      expect(changed).toHaveReturnedWith(ProviderStatus.NOT_READY);
+    } finally {
+      unsubscribe?.();
+    }
+  });
+
   describe('Requirement 1.1.1', () => {
     it('OpenFeatureAPI should be a singleton', () => {
       expect(OpenFeature === OpenFeatureAPI.getInstance()).toBeTruthy();

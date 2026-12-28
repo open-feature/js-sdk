@@ -96,3 +96,50 @@ it('rechecks the binding if replacement starts in a layout effect before subscri
   }
   expect(screen.getByText('ready')).toBeVisible();
 });
+
+it('suspends again when the same provider instance is rebound after another provider', async () => {
+  const domain = 'reused-instance';
+  let resolve!: () => void;
+  class Reusable extends TypedInMemoryProvider {
+    initialize() {
+      return new Promise<void>((done) => {
+        resolve = done;
+      });
+    }
+  }
+  const first = new Reusable({});
+  function Gate() {
+    return <span>{useWhenProviderReady({ suspendUntilReady: true }) ? 'ready' : 'pending'}</span>;
+  }
+  const initial = OpenFeature.setProviderAndWait(domain, first);
+  render(
+    <OpenFeatureProvider domain={domain}>
+      <React.Suspense fallback={<span>loading</span>}>
+        <Gate />
+      </React.Suspense>
+    </OpenFeatureProvider>,
+  );
+  expect(screen.getByText('loading')).toBeVisible();
+  await act(async () => {
+    resolve();
+    await initial;
+  });
+  expect(screen.getByText('ready')).toBeVisible();
+  await act(async () => {
+    await OpenFeature.setProviderAndWait(domain, new TypedInMemoryProvider({}));
+  });
+  let rebound!: Promise<void>;
+  act(() => {
+    rebound = OpenFeature.setProviderAndWait(domain, first);
+  });
+  try {
+    expect(OpenFeature.getClient(domain).providerStatus).toBe(ProviderStatus.NOT_READY);
+    expect(screen.getByText('loading')).toBeVisible();
+  } finally {
+    await act(async () => {
+      resolve();
+      await rebound;
+    });
+  }
+  expect(screen.getByText('ready')).toBeVisible();
+});

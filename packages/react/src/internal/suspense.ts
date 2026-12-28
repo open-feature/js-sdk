@@ -1,6 +1,6 @@
 import type { Client, Provider } from '@openfeature/web-sdk';
-import { NOOP_PROVIDER, ProviderEvents } from '@openfeature/web-sdk';
-import { use } from './use';
+import { NOOP_PROVIDER, ProviderEvents, ProviderStatus } from '@openfeature/web-sdk';
+import { use, type UsePromise } from './use';
 
 /**
  * A weak map is used to store the global suspense status for each provider. It's
@@ -8,7 +8,7 @@ import { use } from './use';
  * work because the value isn't preserved when a promise is thrown in a component,
  * which is how suspense operates.
  */
-const globalProviderSuspenseStatus = new WeakMap<Provider, Promise<unknown>>();
+const globalProviderSuspenseStatus = new WeakMap<Provider, UsePromise<unknown>>();
 
 /**
  * Suspends until the client is ready to evaluate feature flags.
@@ -20,7 +20,12 @@ const globalProviderSuspenseStatus = new WeakMap<Provider, Promise<unknown>>();
  */
 export function suspendUntilInitialized(provider: Provider, client: Client) {
   const statusPromiseRef = globalProviderSuspenseStatus.get(provider);
-  if (!statusPromiseRef) {
+  // A provider instance can be bound again after its previous initialization settled.
+  const settled = statusPromiseRef?.status === 'fulfilled' || statusPromiseRef?.status === 'rejected';
+  if (
+    !statusPromiseRef ||
+    (settled && provider !== NOOP_PROVIDER && client.providerStatus === ProviderStatus.NOT_READY)
+  ) {
     // Noop provider is never ready, so we resolve immediately
     const statusPromise = provider !== NOOP_PROVIDER ? isProviderReady(client) : Promise.resolve();
     globalProviderSuspenseStatus.set(provider, statusPromise);
