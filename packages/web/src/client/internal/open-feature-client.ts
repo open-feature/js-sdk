@@ -79,6 +79,10 @@ export class OpenFeatureClient implements Client {
   }
 
   addHandler(eventType: ProviderEvents, handler: EventHandler, options: EventOptions): void {
+    if (options?.signal?.aborted) {
+      return;
+    }
+
     this.emitterAccessor().addHandler(eventType, handler);
     const shouldRunNow = statusMatchesEvent(eventType, this.providerStatus);
 

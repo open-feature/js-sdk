@@ -156,6 +156,10 @@ export abstract class OpenFeatureCommonAPI<
    * @param {EventOptions} options Optional options such as signal for aborting
    */
   addHandler<T extends AnyProviderEvent>(eventType: T, handler: EventHandler, options?: EventOptions): void {
+    if (options?.signal?.aborted) {
+      return;
+    }
+
     [...new Map([[undefined, this._defaultProvider]]), ...this._domainScopedProviders].forEach((keyProviderTuple) => {
       const domain = keyProviderTuple[0];
       const provider = keyProviderTuple[1].provider;
