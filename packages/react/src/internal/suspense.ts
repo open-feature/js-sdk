@@ -1,5 +1,5 @@
 import type { Client, Provider } from '@openfeature/web-sdk';
-import { NOOP_PROVIDER, ProviderEvents } from '@openfeature/web-sdk';
+import { NOOP_PROVIDER, ProviderEvents, ProviderStatus } from '@openfeature/web-sdk';
 import { use } from './use';
 
 /**
@@ -48,6 +48,15 @@ async function isProviderReady(client: Client) {
   try {
     return await new Promise((resolve, reject) => {
       client.addHandler(ProviderEvents.Ready, resolve, { signal: controller.signal });
+      client.addHandler(
+        ProviderEvents.ContextChanged,
+        (details) => {
+          if (client.providerStatus === ProviderStatus.READY) {
+            resolve(details);
+          }
+        },
+        { signal: controller.signal },
+      );
       client.addHandler(ProviderEvents.Error, reject, { signal: controller.signal });
     });
   } finally {

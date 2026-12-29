@@ -1073,6 +1073,7 @@ describe('Events', () => {
 
         const clientBReadySpy = jest.fn();
         const clientBErrorSpy = jest.fn();
+        const clientBContextChangedSpy = jest.fn();
         const apiReadySpy = jest.fn();
         OpenFeature.getClient(domainA).addHandler(ProviderEvents.Ready, () => {
           shouldThrowOnContextChange = true;
@@ -1080,6 +1081,7 @@ describe('Events', () => {
         });
         OpenFeature.getClient(domainB).addHandler(ProviderEvents.Ready, clientBReadySpy);
         OpenFeature.getClient(domainB).addHandler(ProviderEvents.Error, clientBErrorSpy);
+        OpenFeature.getClient(domainB).addHandler(ProviderEvents.ContextChanged, clientBContextChangedSpy);
         OpenFeature.addHandler(ProviderEvents.Ready, apiReadySpy);
 
         try {
@@ -1090,13 +1092,92 @@ describe('Events', () => {
           await new Promise((resolve) => setTimeout(resolve, 10));
 
           expect(OpenFeature.getClient(domainB).providerStatus).toEqual(ProviderStatus.ERROR);
+          expect(clientBErrorSpy).toHaveBeenCalledTimes(1);
           expect(clientBReadySpy).not.toHaveBeenCalled();
           expect(apiReadySpy).toHaveBeenCalledTimes(1);
+
+          shouldThrowOnContextChange = false;
+          await OpenFeature.setContext(domainB, { targetingKey: 'recovered' });
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          expect(clientBContextChangedSpy).toHaveBeenCalledTimes(1);
+          expect(OpenFeature.getClient(domainB).providerStatus).toEqual(ProviderStatus.READY);
         } finally {
           OpenFeature.removeHandler(ProviderEvents.Ready, apiReadySpy);
         }
       } finally {
         warnSpy.mockRestore();
+      }
+    });
+
+    it('preserves each unbound named client domain when default provider emits an event', async () => {
+      const provider = new MockProvider({ hasInitialize: false });
+      const namedDomain = domain + '-unbound-named';
+      await OpenFeature.setProviderAndWait(provider);
+
+      const defaultDetails: (EventDetails | undefined)[] = [];
+      const namedDetails: (EventDetails | undefined)[] = [];
+      const apiDetails: (EventDetails | undefined)[] = [];
+      const defaultClient = OpenFeature.getClient();
+      const namedClient = OpenFeature.getClient(namedDomain);
+
+      const defaultHandler = (details?: EventDetails) => defaultDetails.push(details);
+      const namedHandler = (details?: EventDetails) => namedDetails.push(details);
+      const apiHandler = (details?: EventDetails) => apiDetails.push(details);
+
+      defaultClient.addHandler(ProviderEvents.Stale, defaultHandler);
+      namedClient.addHandler(ProviderEvents.Stale, namedHandler);
+      OpenFeature.addHandler(ProviderEvents.Stale, apiHandler);
+
+      try {
+        provider.events?.emit(ProviderEvents.Stale);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        expect(namedDetails).toHaveLength(1);
+        expect(namedDetails[0]?.clientName).toEqual(namedDomain);
+        expect(namedDetails[0]?.domain).toEqual(namedDomain);
+        expect(defaultDetails).toHaveLength(1);
+        expect(defaultDetails[0]?.clientName).toBeUndefined();
+        expect(defaultDetails[0]?.domain).toBeUndefined();
+        expect(apiDetails).toHaveLength(1);
+        expect(apiDetails[0]?.clientName).toBeUndefined();
+        expect(apiDetails[0]?.domain).toBeUndefined();
+      } finally {
+        defaultClient.removeHandler(ProviderEvents.Stale, defaultHandler);
+        namedClient.removeHandler(ProviderEvents.Stale, namedHandler);
+        OpenFeature.removeHandler(ProviderEvents.Stale, apiHandler);
+      }
+    });
+
+    it('does not cancel remaining ConfigurationChanged deliveries when a handler emits a lifecycle event', async () => {
+      const domainA = domain + '-cfg-a';
+      const domainB = domain + '-cfg-b';
+      const provider = new MockProvider({ hasInitialize: false });
+      await OpenFeature.setProviderAndWait(domainA, provider);
+      await OpenFeature.setProviderAndWait(domainB, provider);
+
+      const clientAConfigSpy = jest.fn(() => {
+        provider.events?.emit(ProviderEvents.Ready);
+      });
+      const clientBConfigSpy = jest.fn();
+      const apiConfigSpy = jest.fn();
+
+      const clientA = OpenFeature.getClient(domainA);
+      const clientB = OpenFeature.getClient(domainB);
+      clientA.addHandler(ProviderEvents.ConfigurationChanged, clientAConfigSpy);
+      clientB.addHandler(ProviderEvents.ConfigurationChanged, clientBConfigSpy);
+      OpenFeature.addHandler(ProviderEvents.ConfigurationChanged, apiConfigSpy);
+
+      try {
+        provider.events?.emit(ProviderEvents.ConfigurationChanged, { flagsChanged: ['flag-a'] });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        expect(clientAConfigSpy).toHaveBeenCalledTimes(1);
+        expect(clientBConfigSpy).toHaveBeenCalledTimes(1);
+        expect(apiConfigSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        clientA.removeHandler(ProviderEvents.ConfigurationChanged, clientAConfigSpy);
+        clientB.removeHandler(ProviderEvents.ConfigurationChanged, clientBConfigSpy);
+        OpenFeature.removeHandler(ProviderEvents.ConfigurationChanged, apiConfigSpy);
       }
     });
   });

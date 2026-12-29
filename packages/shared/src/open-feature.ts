@@ -28,6 +28,7 @@ type AnyProviderStatus = ClientProviderStatus | ServerProviderStatus;
 export class ProviderWrapper<P extends CommonProvider<AnyProviderStatus>, S extends AnyProviderStatus> {
   private _pendingContextChanges = 0;
   private _settlementEpoch = 0;
+  private _reconciliationEpoch = 0;
 
   constructor(
     private _provider: P,
@@ -62,6 +63,15 @@ export class ProviderWrapper<P extends CommonProvider<AnyProviderStatus>, S exte
   advanceSettlementEpoch(): number {
     this._settlementEpoch++;
     return this._settlementEpoch;
+  }
+
+  get reconciliationEpoch(): number {
+    return this._reconciliationEpoch;
+  }
+
+  advanceReconciliationEpoch(): number {
+    this._reconciliationEpoch++;
+    return this._reconciliationEpoch;
   }
 
   get allContextChangesSettled() {
@@ -264,18 +274,29 @@ export abstract class OpenFeatureCommonAPI<
     }
   }
 
+  private isReconciliationEvent(eventType: AllProviderEvents): boolean {
+    return eventType === AllProviderEvents.Reconciling || eventType === AllProviderEvents.ContextChanged;
+  }
+
   private isBindingCurrent(
     boundDomain: string | undefined,
     wrapper: ProviderWrapper<P, AnyProviderStatus>,
     expectedEpoch: number | undefined,
     expectedStatus?: AnyProviderStatus,
     eventType?: AllProviderEvents,
+    expectedReconciliationEpoch?: number,
   ): boolean {
-    if (!this.isActiveWrapper(boundDomain, wrapper) || wrapper.settlementEpoch !== expectedEpoch) {
+    if (!this.isActiveWrapper(boundDomain, wrapper)) {
       return false;
     }
     if (expectedStatus === undefined) {
       return true;
+    }
+    if (
+      wrapper.settlementEpoch !== expectedEpoch ||
+      (expectedReconciliationEpoch !== undefined && wrapper.reconciliationEpoch !== expectedReconciliationEpoch)
+    ) {
+      return false;
     }
     return (
       wrapper.status === expectedStatus ||
@@ -315,8 +336,8 @@ export abstract class OpenFeatureCommonAPI<
       }
       emitter?.emit(eventType, {
         ...payload,
-        clientName: boundDomain,
-        domain: boundDomain,
+        clientName: emitterDomain,
+        domain: emitterDomain,
       });
     }
   }
@@ -555,22 +576,35 @@ export abstract class OpenFeatureCommonAPI<
         }
 
         const nextStatus = this.getNextStatusForProviderEvent(eventType, details);
+        const isReconciliation = this.isReconciliationEvent(eventType);
         const expectedEpochs = new Map<ProviderWrapper<P, AnyProviderStatus>, number>();
+        const expectedReconciliationEpochs = new Map<ProviderWrapper<P, AnyProviderStatus>, number>();
         // Update all active bindings before forwarding so nested events supersede remaining deliveries.
         for (const [, activeWrapper] of activeBindings) {
           if (nextStatus !== undefined) {
             activeWrapper.status = nextStatus;
-            expectedEpochs.set(activeWrapper, activeWrapper.advanceSettlementEpoch());
-          } else {
-            expectedEpochs.set(activeWrapper, activeWrapper.settlementEpoch);
+            if (isReconciliation) {
+              expectedEpochs.set(activeWrapper, activeWrapper.settlementEpoch);
+              expectedReconciliationEpochs.set(activeWrapper, activeWrapper.advanceReconciliationEpoch());
+            } else {
+              expectedEpochs.set(activeWrapper, activeWrapper.advanceSettlementEpoch());
+            }
           }
         }
 
         const providerName = provider.metadata.name;
         for (const [boundDomain, activeWrapper] of activeBindings) {
           const expectedEpoch = expectedEpochs.get(activeWrapper);
+          const expectedReconciliationEpoch = expectedReconciliationEpochs.get(activeWrapper);
           const isCurrent = () =>
-            this.isBindingCurrent(boundDomain, activeWrapper, expectedEpoch, nextStatus, eventType);
+            this.isBindingCurrent(
+              boundDomain,
+              activeWrapper,
+              expectedEpoch,
+              nextStatus,
+              eventType,
+              expectedReconciliationEpoch,
+            );
           if (!isCurrent()) {
             continue;
           }

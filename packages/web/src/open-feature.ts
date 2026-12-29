@@ -402,6 +402,7 @@ export class OpenFeatureAPI
       return;
     }
 
+    let hasPendingContextChange = false;
     try {
       if (typeof wrapper.provider.onContextChange === 'function') {
         const maybePromise = wrapper.provider.onContextChange(oldContext, newContext);
@@ -409,7 +410,9 @@ export class OpenFeatureAPI
         // only reconcile if the onContextChange method returns a promise
         if (maybePromise && typeof maybePromise?.then === 'function') {
           wrapper.incrementPendingContextChanges();
+          hasPendingContextChange = true;
           wrapper.status = this._statusEnumType.RECONCILING;
+          wrapper.advanceReconciliationEpoch();
           this.getAssociatedEventEmitters(domain).forEach((emitter) => {
             emitter?.emit(ProviderEvents.Reconciling, { domain, providerName });
           });
@@ -417,10 +420,12 @@ export class OpenFeatureAPI
 
           await maybePromise;
           wrapper.decrementPendingContextChanges();
+          hasPendingContextChange = false;
         }
       }
       // only run the event handlers, and update the state if the onContextChange method succeeded
       wrapper.status = this._statusEnumType.READY;
+      wrapper.advanceReconciliationEpoch();
       if (wrapper.allContextChangesSettled) {
         this.getAssociatedEventEmitters(domain).forEach((emitter) => {
           emitter?.emit(ProviderEvents.ContextChanged, { clientName: domain, domain, providerName });
@@ -429,8 +434,11 @@ export class OpenFeatureAPI
       }
     } catch (err) {
       // run error handlers instead
-      wrapper.decrementPendingContextChanges();
+      if (hasPendingContextChange) {
+        wrapper.decrementPendingContextChanges();
+      }
       wrapper.status = this._statusEnumType.ERROR;
+      wrapper.advanceSettlementEpoch();
       if (wrapper.allContextChangesSettled) {
         const error = err as Error | undefined;
         const message = `Error running ${providerName}'s context change handler: ${error?.message}`;
