@@ -994,5 +994,110 @@ describe('Events', () => {
         warnSpy.mockRestore();
       }
     });
+
+    it('suppresses superseded legacy initialization Error when a handler runs sync setContext to READY', async () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const domainA = domain + '-sync-ctx-ready-a';
+        const domainB = domain + '-sync-ctx-ready-b';
+        let rejectInit!: (err: Error) => void;
+        const provider: Provider = {
+          metadata: { name: 'legacy-sync-ctx-ready' },
+          runsOn: 'client',
+          events: new OpenFeatureEventEmitter(),
+          initialize: () =>
+            new Promise<void>((_, reject) => {
+              rejectInit = reject;
+            }),
+          onContextChange: () => {},
+          resolveBooleanEvaluation: () => ({ value: true }),
+          resolveStringEvaluation: () => ({ value: 'a' }),
+          resolveNumberEvaluation: () => ({ value: 1 }),
+          resolveObjectEvaluation: <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+        };
+
+        const clientBErrorSpy = jest.fn();
+        const clientBContextChangedSpy = jest.fn();
+        const apiErrorSpy = jest.fn();
+        OpenFeature.getClient(domainA).addHandler(ProviderEvents.Error, () => {
+          void OpenFeature.setContext(domainB, { targetingKey: 'recovered' });
+        });
+        OpenFeature.getClient(domainB).addHandler(ProviderEvents.Error, clientBErrorSpy);
+        OpenFeature.getClient(domainB).addHandler(ProviderEvents.ContextChanged, clientBContextChangedSpy);
+        OpenFeature.addHandler(ProviderEvents.Error, apiErrorSpy);
+
+        try {
+          const waitA = OpenFeature.setProviderAndWait(domainA, provider);
+          const waitB = OpenFeature.setProviderAndWait(domainB, provider);
+          rejectInit(new Error('init failed'));
+          await expect(Promise.all([waitA, waitB])).rejects.toThrow('init failed');
+          await new Promise((resolve) => setTimeout(resolve, 10));
+
+          expect(OpenFeature.getClient(domainB).providerStatus).toEqual(ProviderStatus.READY);
+          expect(clientBContextChangedSpy).toHaveBeenCalledTimes(1);
+          expect(clientBErrorSpy).not.toHaveBeenCalled();
+          expect(apiErrorSpy).toHaveBeenCalledTimes(1);
+        } finally {
+          OpenFeature.removeHandler(ProviderEvents.Error, apiErrorSpy);
+        }
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('suppresses superseded legacy initialization Ready when a handler runs sync setContext that throws', async () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const domainA = domain + '-sync-ctx-err-a';
+        const domainB = domain + '-sync-ctx-err-b';
+        let resolveInit!: () => void;
+        let shouldThrowOnContextChange = false;
+        const provider: Provider = {
+          metadata: { name: 'legacy-sync-ctx-err' },
+          runsOn: 'client',
+          events: new OpenFeatureEventEmitter(),
+          initialize: () =>
+            new Promise<void>((resolve) => {
+              resolveInit = resolve;
+            }),
+          onContextChange: () => {
+            if (shouldThrowOnContextChange) {
+              throw new Error('sync context failure');
+            }
+          },
+          resolveBooleanEvaluation: () => ({ value: true }),
+          resolveStringEvaluation: () => ({ value: 'a' }),
+          resolveNumberEvaluation: () => ({ value: 1 }),
+          resolveObjectEvaluation: <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+        };
+
+        const clientBReadySpy = jest.fn();
+        const clientBErrorSpy = jest.fn();
+        const apiReadySpy = jest.fn();
+        OpenFeature.getClient(domainA).addHandler(ProviderEvents.Ready, () => {
+          shouldThrowOnContextChange = true;
+          void OpenFeature.setContext(domainB, { targetingKey: 'broken' });
+        });
+        OpenFeature.getClient(domainB).addHandler(ProviderEvents.Ready, clientBReadySpy);
+        OpenFeature.getClient(domainB).addHandler(ProviderEvents.Error, clientBErrorSpy);
+        OpenFeature.addHandler(ProviderEvents.Ready, apiReadySpy);
+
+        try {
+          const waitA = OpenFeature.setProviderAndWait(domainA, provider);
+          const waitB = OpenFeature.setProviderAndWait(domainB, provider);
+          resolveInit();
+          await Promise.all([waitA, waitB]);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+
+          expect(OpenFeature.getClient(domainB).providerStatus).toEqual(ProviderStatus.ERROR);
+          expect(clientBReadySpy).not.toHaveBeenCalled();
+          expect(apiReadySpy).toHaveBeenCalledTimes(1);
+        } finally {
+          OpenFeature.removeHandler(ProviderEvents.Ready, apiReadySpy);
+        }
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
   });
 });

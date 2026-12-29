@@ -1402,14 +1402,19 @@ describe('Events', () => {
         resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
       };
 
+      let shouldRebind = false;
       const clientAReadySpy = jest.fn(() => {
-        OpenFeature.setProvider(domainB, replacementProvider);
+        if (shouldRebind) {
+          OpenFeature.setProvider(domainB, replacementProvider);
+        }
       });
       const clientBReadySpy = jest.fn();
       OpenFeature.getClient(domainA).addHandler(ProviderEvents.Ready, clientAReadySpy);
       OpenFeature.getClient(domainB).addHandler(ProviderEvents.Ready, clientBReadySpy);
 
       await OpenFeature.setProviderAndWait(defaultProvider);
+      expect(OpenFeature.getClient(domainB).metadata.providerMetadata.name).toBe(defaultProvider.metadata.name);
+      shouldRebind = true;
       clientAReadySpy.mockClear();
       clientBReadySpy.mockClear();
 
@@ -1418,6 +1423,65 @@ describe('Events', () => {
 
       expect(clientAReadySpy).toHaveBeenCalledTimes(1);
       expect(clientBReadySpy).not.toHaveBeenCalled();
+    });
+
+    it('prevents a shared provider Ready dispatch from overwriting a newer fatal Error', async () => {
+      const domainA = 'shared-ready-fatal-a';
+      const domainB = 'shared-ready-fatal-b';
+      const events = new OpenFeatureEventEmitter();
+      const provider: Provider = {
+        metadata: { name: 'shared-ready-fatal-provider' },
+        runsOn: 'server',
+        emitsLifecycleEvents: true,
+        events,
+        initialize: async () => {},
+        resolveBooleanEvaluation: async () => ({ value: true }),
+        resolveStringEvaluation: async () => ({ value: 'ok' }),
+        resolveNumberEvaluation: async () => ({ value: 0 }),
+        resolveObjectEvaluation: async <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      await OpenFeature.setProviderAndWait(domainA, provider);
+      await OpenFeature.setProviderAndWait(domainB, provider);
+
+      const clientBNotified: ProviderEvents[] = [];
+      const apiNotified: ProviderEvents[] = [];
+      const clientAReadySpy = jest.fn(() => {
+        events.emit(ProviderEvents.Error, {
+          message: 'fatal during shared ready',
+          errorCode: ErrorCode.PROVIDER_FATAL,
+        });
+      });
+      OpenFeature.getClient(domainA).addHandler(ProviderEvents.Ready, clientAReadySpy);
+      OpenFeature.getClient(domainB).addHandler(ProviderEvents.Ready, () => {
+        clientBNotified.push(ProviderEvents.Ready);
+      });
+      OpenFeature.getClient(domainB).addHandler(ProviderEvents.Error, () => {
+        clientBNotified.push(ProviderEvents.Error);
+      });
+      const apiReadySpy = () => {
+        apiNotified.push(ProviderEvents.Ready);
+      };
+      const apiErrorSpy = () => {
+        apiNotified.push(ProviderEvents.Error);
+      };
+      OpenFeature.addHandler(ProviderEvents.Ready, apiReadySpy);
+      OpenFeature.addHandler(ProviderEvents.Error, apiErrorSpy);
+
+      try {
+        events.emit(ProviderEvents.Ready);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        expect(clientAReadySpy).toHaveBeenCalledTimes(1);
+        expect(OpenFeature.getClient(domainA).providerStatus).toBe(ProviderStatus.FATAL);
+        expect(OpenFeature.getClient(domainB).providerStatus).toBe(ProviderStatus.FATAL);
+        expect(clientBNotified).toEqual([ProviderEvents.Error]);
+        expect(apiNotified[apiNotified.length - 1]).toBe(ProviderEvents.Error);
+        expect(apiNotified).not.toContain(ProviderEvents.Ready);
+      } finally {
+        OpenFeature.removeHandler(ProviderEvents.Ready, apiReadySpy);
+        OpenFeature.removeHandler(ProviderEvents.Error, apiErrorSpy);
+      }
     });
   });
 });
