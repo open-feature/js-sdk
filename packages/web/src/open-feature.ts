@@ -370,15 +370,25 @@ export class OpenFeatureAPI
     this._domainScopedContext.clear();
   }
 
+  private isBoundWrapperActive(
+    domain: string | undefined,
+    wrapper: ProviderWrapper<Provider, ClientProviderStatus>,
+  ): boolean {
+    return typeof this.isActiveWrapper === 'function' ? this.isActiveWrapper(domain, wrapper) : true;
+  }
+
   private emitContextChanged(
     domain: string | undefined,
     wrapper: ProviderWrapper<Provider, ClientProviderStatus>,
     providerName: string,
+    preserveStatus = false,
   ): void {
-    if (!this.isActiveWrapper(domain, wrapper)) {
+    if (!this.isBoundWrapperActive(domain, wrapper)) {
       return;
     }
-    wrapper.status = this._statusEnumType.READY;
+    if (!preserveStatus) {
+      wrapper.status = this._statusEnumType.READY;
+    }
     this.getAssociatedEventEmitters(domain).forEach((emitter) => {
       emitter?.emit(ProviderEvents.ContextChanged, { clientName: domain, domain, providerName });
     });
@@ -394,11 +404,11 @@ export class OpenFeatureAPI
     // this should always be set according to the typings, but let's be defensive considering JS
     const providerName = wrapper.provider?.metadata?.name || 'unnamed-provider';
     const hasContextChangeHandler = typeof wrapper.provider.onContextChange === 'function';
-    const ownsEvents =
-      hasContextChangeHandler &&
-      (typeof this.ownsLifecycleEvents === 'function'
+    const providerOwnsEvents =
+      typeof this.ownsLifecycleEvents === 'function'
         ? this.ownsLifecycleEvents(wrapper.provider)
-        : wrapper.provider.emitsLifecycleEvents === true);
+        : wrapper.provider.emitsLifecycleEvents === true;
+    const ownsEvents = hasContextChangeHandler && providerOwnsEvents;
 
     if (hasContextChangeHandler && !ownsEvents) {
       this._logger.warn(
@@ -418,10 +428,19 @@ export class OpenFeatureAPI
     }
 
     let hasPendingContextChange = false;
-    const callEpoch = wrapper.advanceReconciliationEpoch();
+    const supportsEpochTracking =
+      typeof wrapper.advanceReconciliationEpoch === 'function' &&
+      typeof wrapper.markPendingContextChanged === 'function' &&
+      typeof wrapper.consumePendingContextChanged === 'function';
+    const callEpoch = supportsEpochTracking ? wrapper.advanceReconciliationEpoch() : 0;
+    const isCurrentEpoch = () => !supportsEpochTracking || callEpoch === wrapper.reconciliationEpoch;
     const settleDeferredContextChanged = () => {
-      if (wrapper.allContextChangesSettled && wrapper.consumePendingContextChanged(wrapper.reconciliationEpoch)) {
-        this.emitContextChanged(domain, wrapper, providerName);
+      if (
+        supportsEpochTracking &&
+        wrapper.allContextChangesSettled &&
+        wrapper.consumePendingContextChanged(wrapper.reconciliationEpoch)
+      ) {
+        this.emitContextChanged(domain, wrapper, providerName, providerOwnsEvents);
       }
     };
     try {
@@ -432,25 +451,29 @@ export class OpenFeatureAPI
         if (maybePromise && typeof maybePromise?.then === 'function') {
           wrapper.incrementPendingContextChanges();
           hasPendingContextChange = true;
-          wrapper.status = this._statusEnumType.RECONCILING;
-          this.getAssociatedEventEmitters(domain).forEach((emitter) => {
-            emitter?.emit(ProviderEvents.Reconciling, { domain, providerName });
-          });
-          this._apiEmitter?.emit(ProviderEvents.Reconciling, { domain, providerName });
+          if (isCurrentEpoch()) {
+            wrapper.status = this._statusEnumType.RECONCILING;
+            this.getAssociatedEventEmitters(domain).forEach((emitter) => {
+              emitter?.emit(ProviderEvents.Reconciling, { domain, providerName });
+            });
+            this._apiEmitter?.emit(ProviderEvents.Reconciling, { domain, providerName });
+          }
 
           await maybePromise;
           wrapper.decrementPendingContextChanges();
           hasPendingContextChange = false;
         }
       }
-      if (!this.isActiveWrapper(domain, wrapper)) {
+      if (!this.isBoundWrapperActive(domain, wrapper)) {
         return;
       }
-      if (callEpoch === wrapper.reconciliationEpoch) {
-        wrapper.status = this._statusEnumType.READY;
+      if (isCurrentEpoch()) {
+        if (!providerOwnsEvents) {
+          wrapper.status = this._statusEnumType.READY;
+        }
         if (wrapper.allContextChangesSettled) {
-          this.emitContextChanged(domain, wrapper, providerName);
-        } else {
+          this.emitContextChanged(domain, wrapper, providerName, providerOwnsEvents);
+        } else if (supportsEpochTracking) {
           // Defer ContextChanged until earlier in-flight context changes settle.
           wrapper.markPendingContextChanged(callEpoch);
         }
@@ -462,15 +485,15 @@ export class OpenFeatureAPI
       if (hasPendingContextChange) {
         wrapper.decrementPendingContextChanges();
       }
-      if (!this.isActiveWrapper(domain, wrapper)) {
+      if (!this.isBoundWrapperActive(domain, wrapper)) {
         return;
       }
-      if (callEpoch !== wrapper.reconciliationEpoch) {
+      if (!isCurrentEpoch()) {
         settleDeferredContextChanged();
         return;
       }
       wrapper.status = this._statusEnumType.ERROR;
-      wrapper.advanceSettlementEpoch();
+      wrapper.advanceSettlementEpoch?.();
       const error = err as Error | undefined;
       const message = `Error running ${providerName}'s context change handler: ${error?.message}`;
       this._logger?.error(`${message}`, err);

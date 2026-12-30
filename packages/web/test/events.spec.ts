@@ -1,7 +1,7 @@
 import type { EventDetails } from '@openfeature/core';
 import { v4 as uuid } from 'uuid';
 import type { JsonValue, Provider, ProviderMetadata, ResolutionDetails, StaleEvent } from '../src';
-import { NOOP_PROVIDER, OpenFeature, OpenFeatureEventEmitter, ProviderEvents, ProviderStatus } from '../src';
+import { ErrorCode, NOOP_PROVIDER, OpenFeature, OpenFeatureEventEmitter, ProviderEvents, ProviderStatus } from '../src';
 
 const TIMEOUT = 1000;
 const ERR_MESSAGE = 'fake err';
@@ -1327,6 +1327,87 @@ describe('Events', () => {
       } finally {
         warnSpy.mockRestore();
       }
+    });
+
+    it('does not leave a legacy provider in RECONCILING when onContextChange triggers a nested setContext before returning', async () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const testDomain = domain + '-nested-reconcile';
+        let outerResolve!: () => void;
+        let calls = 0;
+        const provider: Provider = {
+          metadata: { name: 'nested-legacy-reconcile' },
+          runsOn: 'client',
+          events: new OpenFeatureEventEmitter(),
+          onContextChange: () => {
+            calls++;
+            if (calls === 1) {
+              // Trigger a nested setContext synchronously before returning the outer promise.
+              void OpenFeature.setContext(testDomain, { step: 'inner' });
+              return new Promise<void>((resolve) => {
+                outerResolve = resolve;
+              });
+            }
+            return undefined;
+          },
+          resolveBooleanEvaluation: () => ({ value: true }),
+          resolveStringEvaluation: () => ({ value: 'a' }),
+          resolveNumberEvaluation: () => ({ value: 1 }),
+          resolveObjectEvaluation: <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+        };
+
+        await OpenFeature.setProviderAndWait(testDomain, provider);
+        const client = OpenFeature.getClient(testDomain);
+        const reconcilingSpy = jest.fn();
+        client.addHandler(ProviderEvents.Reconciling, reconcilingSpy);
+
+        const outerPromise = OpenFeature.setContext(testDomain, { step: 'outer' });
+        expect(reconcilingSpy).not.toHaveBeenCalled();
+        expect(client.providerStatus).toEqual(ProviderStatus.READY);
+
+        outerResolve();
+        await outerPromise;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        expect(client.providerStatus).toEqual(ProviderStatus.READY);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('preserves status for an owned provider without onContextChange across setContext while still emitting ContextChanged', async () => {
+      const testDomain = domain + '-owned-no-handler';
+      const events = new OpenFeatureEventEmitter();
+      const provider: Provider = {
+        metadata: { name: 'owned-no-handler' },
+        runsOn: 'client',
+        emitsLifecycleEvents: true,
+        events,
+        initialize: async () => {
+          events.emit(ProviderEvents.Ready);
+        },
+        resolveBooleanEvaluation: () => ({ value: true }),
+        resolveStringEvaluation: () => ({ value: 'a' }),
+        resolveNumberEvaluation: () => ({ value: 1 }),
+        resolveObjectEvaluation: <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      await OpenFeature.setProviderAndWait(testDomain, provider);
+      events.emit(ProviderEvents.Error, {
+        message: 'fatal runtime error',
+        errorCode: ErrorCode.PROVIDER_FATAL,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      const client = OpenFeature.getClient(testDomain);
+      expect(client.providerStatus).toEqual(ProviderStatus.FATAL);
+
+      const contextChangedSpy = jest.fn();
+      client.addHandler(ProviderEvents.ContextChanged, contextChangedSpy);
+
+      await OpenFeature.setContext(testDomain, { user: 'alice' });
+
+      expect(client.providerStatus).toEqual(ProviderStatus.FATAL);
+      expect(contextChangedSpy).toHaveBeenCalledTimes(1);
     });
   });
 });

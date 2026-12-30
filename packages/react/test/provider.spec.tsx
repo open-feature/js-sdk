@@ -544,6 +544,67 @@ describe('OpenFeatureProvider', () => {
         expect(await screen.findByTestId('reconcile-flag')).toHaveTextContent('stale ready greeting');
         expect(screen.queryByText('loading stale reconcile')).toBeNull();
       });
+
+      it('clears Suspense when binding an already-READY owned provider to a suspended domain without synthesizing Ready', async () => {
+        const domainA = 'owned-rebind-ready-a';
+        const domainB = 'owned-rebind-ready-b';
+
+        class PendingOwnedProvider extends TypedInMemoryProvider {
+          get emitsLifecycleEvents(): boolean {
+            return true;
+          }
+
+          async initialize(): Promise<void> {
+            return new Promise<void>(() => {});
+          }
+        }
+
+        class ReadyOwnedProvider extends TypedInMemoryProvider {
+          get emitsLifecycleEvents(): boolean {
+            return true;
+          }
+
+          async initialize(): Promise<void> {
+            this.events.emit(ProviderEvents.Ready);
+          }
+        }
+
+        function SuspendedFlag() {
+          const val = useStringFlagValue('greeting', 'default value', { suspendUntilReady: true });
+          return <div data-testid="rebound-flag">{val}</div>;
+        }
+
+        const readyProvider = new ReadyOwnedProvider({
+          greeting: { disabled: false, variants: { enabled: 'rebound ready value' }, defaultVariant: 'enabled' },
+        });
+        await OpenFeature.setProviderAndWait(domainA, readyProvider);
+
+        const pendingProvider = new PendingOwnedProvider();
+        void OpenFeature.setProviderAndWait(domainB, pendingProvider);
+
+        const clientB = OpenFeature.getClient(domainB);
+        const readySpy = jest.fn();
+        clientB.addHandler(ProviderEvents.Ready, readySpy);
+
+        render(
+          <OpenFeatureProvider domain={domainB}>
+            <React.Suspense fallback={<div>loading rebind</div>}>
+              <SuspendedFlag />
+            </React.Suspense>
+          </OpenFeatureProvider>,
+        );
+
+        expect(screen.queryByText('loading rebind')).not.toBeNull();
+
+        await act(async () => {
+          await OpenFeature.setProviderAndWait(domainB, readyProvider);
+        });
+
+        expect(await screen.findByTestId('rebound-flag')).toHaveTextContent('rebound ready value');
+        expect(screen.queryByText('loading rebind')).toBeNull();
+        expect(readySpy).not.toHaveBeenCalled();
+        clientB.removeHandler(ProviderEvents.Ready, readySpy);
+      });
     });
 
     describe('suspendUntilReady=false', () => {

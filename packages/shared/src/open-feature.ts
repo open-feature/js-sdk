@@ -512,11 +512,18 @@ export abstract class OpenFeatureCommonAPI<
       }
     } else if (existingWrapper) {
       wrappedProvider.status = existingWrapper.status;
-      if (existingWrapper.status === this._statusEnumType.READY && !this.ownsLifecycleEvents(provider)) {
-        emitters.forEach((emitter) => {
-          emitter?.emit(AllProviderEvents.Ready, { clientName: domain, domain, providerName });
-        });
-        this._apiEmitter?.emit(AllProviderEvents.Ready, { clientName: domain, domain, providerName });
+      if (existingWrapper.status === this._statusEnumType.READY) {
+        if (!this.ownsLifecycleEvents(provider)) {
+          emitters.forEach((emitter) => {
+            emitter?.emit(AllProviderEvents.Ready, { clientName: domain, domain, providerName });
+          });
+          this._apiEmitter?.emit(AllProviderEvents.Ready, { clientName: domain, domain, providerName });
+        } else {
+          // Do not synthesize Ready for an owned provider; notify the newly bound domain's client listeners.
+          emitters.forEach((emitter) => {
+            emitter?.emit(AllProviderEvents.ContextChanged, { clientName: domain, domain, providerName });
+          });
+        }
       }
       initializationPromise = this._pendingInitializations.get(provider);
     } else if (!this.ownsLifecycleEvents(provider)) {
