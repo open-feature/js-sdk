@@ -74,27 +74,30 @@ export class MultiProvider implements Provider {
   }
 
   private registerProviders(constructorProviders: ProviderEntryInput<Provider>[]) {
-    const providersByName: Record<string, Provider[]> = {};
+    // Group indices for naming, but keep evaluation in the original provider order.
+    const indicesByName: Record<string, number[]> = {};
 
-    for (const constructorProvider of constructorProviders) {
+    for (const [index, constructorProvider] of constructorProviders.entries()) {
       const providerName = constructorProvider.provider.metadata.name;
       const candidateName = constructorProvider.name ?? providerName;
 
-      if (constructorProvider.name && providersByName[constructorProvider.name]) {
+      if (constructorProvider.name && indicesByName[constructorProvider.name]) {
         throw new Error('Provider names must be unique');
       }
 
-      providersByName[candidateName] ??= [];
-      providersByName[candidateName].push(constructorProvider.provider);
+      indicesByName[candidateName] ??= [];
+      indicesByName[candidateName].push(index);
     }
 
-    for (const name of Object.keys(providersByName)) {
-      const useIndexedNames = providersByName[name].length > 1;
-      for (let i = 0; i < providersByName[name].length; i++) {
+    for (const name of Object.keys(indicesByName)) {
+      const useIndexedNames = indicesByName[name].length > 1;
+      for (let i = 0; i < indicesByName[name].length; i++) {
         const indexedName = useIndexedNames ? `${name}-${i + 1}` : name;
-        this.providerEntriesByName[indexedName] = { provider: providersByName[name][i], name: indexedName };
-        this.providerEntries.push(this.providerEntriesByName[indexedName]);
-        this.statusTracker.wrapEventHandler(this.providerEntriesByName[indexedName]);
+        const index = indicesByName[name][i];
+        const entry = { provider: constructorProviders[index].provider, name: indexedName };
+        this.providerEntriesByName[indexedName] = entry;
+        this.providerEntries[index] = entry;
+        this.statusTracker.wrapEventHandler(entry);
       }
     }
 

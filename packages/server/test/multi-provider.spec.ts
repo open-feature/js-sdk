@@ -124,6 +124,13 @@ describe('MultiProvider', () => {
       expect(multiProvider.providerEntries[1].name).toEqual('provider2');
       expect(multiProvider.providerEntries.length).toBe(2);
     });
+    it('keeps numeric names in registration order', () => {
+      const multiProvider = new MultiProvider([
+        { provider: new TestProvider(), name: '10' },
+        { provider: new TestProvider(), name: '2' },
+      ]);
+      expect(multiProvider.providerEntries.map(({ name }) => name)).toEqual(['10', '2']);
+    });
     it('throws an error if specified names are not unique', () => {
       expect(
         () =>
@@ -619,7 +626,7 @@ describe('MultiProvider', () => {
           expect(provider3.resolveBooleanEvaluation).not.toHaveBeenCalled();
         });
 
-        it('skips providers that throw flag not found until it gets a result, skipping any provider after', async () => {
+        it('uses the first match even when non-adjacent providers share a name', async () => {
           const provider1 = new TestProvider();
           const provider2 = new TestProvider();
           const provider3 = new TestProvider();
@@ -634,6 +641,7 @@ describe('MultiProvider', () => {
               },
               {
                 provider: provider2,
+                name: 'middle',
               },
               {
                 provider: provider3,
