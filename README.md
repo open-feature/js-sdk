@@ -26,15 +26,22 @@ Standardizing feature flags unifies tools and vendors behind a common interface 
 
 ## 🔧 Components
 
-This repository contains both the server-side JS and web-browser SDKs.
-For details, including API documentation, see the respective README files.
+Choose the SDK for the runtime where you evaluate flags. Follow the links for installation and setup.
 
-- [Server SDK](./packages/server/README.md), for use in Node.js and similar runtimes.
-  - [NestJS SDK](./packages/nest/README.md), a distribution of the Server SDK with built-in NestJS-specific features.
-- [Web SDK](./packages/web/README.md), for use in the web browser.
-  - [React SDK](./packages/react//README.md), a distribution of the Web SDK with built-in React-specific features.
+| Runtime                               | SDK                                                                                    |
+| ------------------------------------- | -------------------------------------------------------------------------------------- |
+| Node.js                               | [Server SDK](./packages/server/README.md)                                              |
+| NestJS                                | [NestJS SDK](./packages/nest/README.md), built on the Server SDK                       |
+| Browser, including vanilla JavaScript | [Web SDK](./packages/web/README.md)                                                    |
+| React in the browser                  | [React SDK](./packages/react/README.md), built on the Web SDK                          |
+| Angular in the browser                | [Angular SDK](./packages/angular/projects/angular-sdk/README.md), built on the Web SDK |
 
-Each have slightly different APIs, but share many underlying types and components.
+For applications that run on both Node.js and the browser, use the Server SDK for server-side evaluations and the Web SDK or a framework SDK for client-side evaluations.
+On the server, pass user-specific attributes in the [invocation context](./packages/server/README.md#targeting) or [transaction context](./packages/server/README.md#transaction-context-propagation) so they stay scoped to the request.
+In the browser, initialize a client-side provider and set its [evaluation context](./packages/web/README.md#targeting-and-context) for the current user.
+If the first browser render needs to match the server-rendered page, include only the client-visible flag values in the page's initial state.
+
+For other browser frameworks, use the Web SDK directly. For mobile apps and other JavaScript runtimes, check that both the SDK and your provider support the target environment.
 
 ## ⭐️ Support the project
 
