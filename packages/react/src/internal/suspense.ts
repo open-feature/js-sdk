@@ -48,10 +48,11 @@ async function isProviderReady(client: Client) {
   try {
     return await new Promise((resolve, reject) => {
       client.addHandler(ProviderEvents.Ready, resolve, { signal: controller.signal });
+      client.addHandler(ProviderEvents.Stale, resolve, { signal: controller.signal });
       client.addHandler(
         ProviderEvents.ContextChanged,
         (details) => {
-          if (client.providerStatus === ProviderStatus.READY) {
+          if (client.providerStatus === ProviderStatus.READY || client.providerStatus === ProviderStatus.STALE) {
             resolve(details);
           }
         },

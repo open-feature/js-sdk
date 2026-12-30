@@ -1180,5 +1180,54 @@ describe('Events', () => {
         OpenFeature.removeHandler(ProviderEvents.ConfigurationChanged, apiConfigSpy);
       }
     });
+
+    it('emits Error for a synchronous context-change throw while an earlier async context change is pending', async () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const testDomain = domain + '-sync-throw-while-pending';
+        let resolveFirstChange!: () => void;
+        let callCount = 0;
+        const provider: Provider = {
+          metadata: { name: 'overlap-sync-throw' },
+          runsOn: 'client',
+          events: new OpenFeatureEventEmitter(),
+          onContextChange: () => {
+            callCount++;
+            if (callCount === 1) {
+              return new Promise<void>((resolve) => {
+                resolveFirstChange = resolve;
+              });
+            }
+            throw new Error('sync context error');
+          },
+          resolveBooleanEvaluation: () => ({ value: true }),
+          resolveStringEvaluation: () => ({ value: 'a' }),
+          resolveNumberEvaluation: () => ({ value: 1 }),
+          resolveObjectEvaluation: <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+        };
+
+        await OpenFeature.setProviderAndWait(testDomain, provider);
+        const client = OpenFeature.getClient(testDomain);
+        const errorSpy = jest.fn();
+        const contextChangedSpy = jest.fn();
+        client.addHandler(ProviderEvents.Error, errorSpy);
+        client.addHandler(ProviderEvents.ContextChanged, contextChangedSpy);
+
+        const firstPromise = OpenFeature.setContext(testDomain, { step: 1 });
+        await OpenFeature.setContext(testDomain, { step: 2 });
+
+        expect(client.providerStatus).toEqual(ProviderStatus.ERROR);
+        expect(errorSpy).toHaveBeenCalledTimes(1);
+
+        resolveFirstChange();
+        await firstPromise;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        expect(client.providerStatus).toEqual(ProviderStatus.ERROR);
+        expect(contextChangedSpy).not.toHaveBeenCalled();
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
   });
 });

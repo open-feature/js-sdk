@@ -403,6 +403,7 @@ export class OpenFeatureAPI
     }
 
     let hasPendingContextChange = false;
+    const callEpoch = wrapper.advanceReconciliationEpoch();
     try {
       if (typeof wrapper.provider.onContextChange === 'function') {
         const maybePromise = wrapper.provider.onContextChange(oldContext, newContext);
@@ -412,7 +413,6 @@ export class OpenFeatureAPI
           wrapper.incrementPendingContextChanges();
           hasPendingContextChange = true;
           wrapper.status = this._statusEnumType.RECONCILING;
-          wrapper.advanceReconciliationEpoch();
           this.getAssociatedEventEmitters(domain).forEach((emitter) => {
             emitter?.emit(ProviderEvents.Reconciling, { domain, providerName });
           });
@@ -423,9 +423,11 @@ export class OpenFeatureAPI
           hasPendingContextChange = false;
         }
       }
+      if (callEpoch !== wrapper.reconciliationEpoch) {
+        return;
+      }
       // only run the event handlers, and update the state if the onContextChange method succeeded
       wrapper.status = this._statusEnumType.READY;
-      wrapper.advanceReconciliationEpoch();
       if (wrapper.allContextChangesSettled) {
         this.getAssociatedEventEmitters(domain).forEach((emitter) => {
           emitter?.emit(ProviderEvents.ContextChanged, { clientName: domain, domain, providerName });
@@ -437,17 +439,18 @@ export class OpenFeatureAPI
       if (hasPendingContextChange) {
         wrapper.decrementPendingContextChanges();
       }
+      if (callEpoch !== wrapper.reconciliationEpoch) {
+        return;
+      }
       wrapper.status = this._statusEnumType.ERROR;
       wrapper.advanceSettlementEpoch();
-      if (wrapper.allContextChangesSettled) {
-        const error = err as Error | undefined;
-        const message = `Error running ${providerName}'s context change handler: ${error?.message}`;
-        this._logger?.error(`${message}`, err);
-        this.getAssociatedEventEmitters(domain).forEach((emitter) => {
-          emitter?.emit(ProviderEvents.Error, { clientName: domain, domain, providerName, message });
-        });
-        this._apiEmitter?.emit(ProviderEvents.Error, { clientName: domain, domain, providerName, message });
-      }
+      const error = err as Error | undefined;
+      const message = `Error running ${providerName}'s context change handler: ${error?.message}`;
+      this._logger?.error(`${message}`, err);
+      this.getAssociatedEventEmitters(domain).forEach((emitter) => {
+        emitter?.emit(ProviderEvents.Error, { clientName: domain, domain, providerName, message });
+      });
+      this._apiEmitter?.emit(ProviderEvents.Error, { clientName: domain, domain, providerName, message });
     }
   }
 }
