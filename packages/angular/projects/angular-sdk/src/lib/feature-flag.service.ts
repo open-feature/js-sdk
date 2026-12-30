@@ -12,7 +12,6 @@ import {
   ObjectFlagKey,
   OpenFeature,
   ProviderEvents,
-  ProviderStatus,
   StringFlagKey,
 } from '@openfeature/web-sdk';
 import { isEqual } from './internal/is-equal';
@@ -232,10 +231,8 @@ export class FeatureFlagService {
       };
 
       const controller = new AbortController();
-      if (client.providerStatus === ProviderStatus.NOT_READY) {
-        // update when the provider is ready
-        client.addHandler(ProviderEvents.Ready, updateValue, { signal: controller.signal });
-      }
+      // update when the provider is ready, also when a provider is bound to the domain later
+      client.addHandler(ProviderEvents.Ready, updateValue, { signal: controller.signal });
 
       if (options?.updateOnContextChanged ?? true) {
         client.addHandler(ProviderEvents.ContextChanged, updateValue, { signal: controller.signal });
