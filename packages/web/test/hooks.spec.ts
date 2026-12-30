@@ -131,7 +131,7 @@ describe('Hooks', () => {
     });
   });
 
-  describe('Requirement 4.1.4', () => {
+  describe('evaluationContext immutability in hooks', () => {
     describe('after', () => {
       it('evaluationContext must be immutable', (done) => {
         client.getBooleanValue(FLAG_KEY, false, {
@@ -155,7 +155,7 @@ describe('Hooks', () => {
     });
   });
 
-  describe('Requirement 4.3.5', () => {
+  describe('Requirement 4.3.6', () => {
     it('"after" must run after flag evaluation', (done) => {
       client.getBooleanValue(FLAG_KEY, false, {
         hooks: [
@@ -180,7 +180,7 @@ describe('Hooks', () => {
       OpenFeature.setProvider(MOCK_ERROR_PROVIDER);
     });
 
-    describe('Requirement 4.3.6', () => {
+    describe('Requirement 4.3.7', () => {
       it('"error" must run if any errors occur', (done) => {
         client.getBooleanValue(FLAG_KEY, false, {
           hooks: [
@@ -223,7 +223,7 @@ describe('Hooks', () => {
   });
 
   describe('"finally" stage', () => {
-    describe('Requirement 4.3.7', () => {
+    describe('Requirement 4.3.8', () => {
       it('"finally" must run after "after" stage', (done) => {
         OpenFeature.setProvider(MOCK_PROVIDER);
 
@@ -791,7 +791,7 @@ describe('Hooks', () => {
     });
   });
 
-  describe('Requirement 5.4', () => {
+  describe('Conditional Requirement 4.2.2.1', () => {
     it('HookHints should be immutable', (done) => {
       OpenFeature.setProvider(MOCK_PROVIDER);
       OpenFeature.clearHooks();

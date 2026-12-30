@@ -7,7 +7,7 @@ describe('Evaluation Context', () => {
     jest.clearAllMocks();
   });
 
-  describe('Requirement 3.2.2', () => {
+  describe('Conditional Requirement 3.2.1.1', () => {
     it('the API MUST have a method for setting the global evaluation context', () => {
       const context: EvaluationContext = { property1: false };
       OpenFeature.setContext(context);
@@ -21,7 +21,7 @@ describe('Evaluation Context', () => {
     });
   });
 
-  describe.skip('Requirement 3.2.4', () => {
+  describe.skip('Condition 3.2.4', () => {
     // Only applies to the static-context paradigm
   });
 });

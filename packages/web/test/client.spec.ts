@@ -102,7 +102,7 @@ describe('OpenFeatureClient', () => {
     jest.clearAllMocks();
   });
 
-  describe('Requirement 1.1.8', () => {
+  describe('Requirement 1.1.2.4', () => {
     class mockAsyncProvider implements Provider {
       metadata = {
         name: 'mock-async',
@@ -188,7 +188,7 @@ describe('OpenFeatureClient', () => {
     });
   });
 
-  describe('Requirement 1.3.1, 1.3.2.1', () => {
+  describe('Condition 1.3.2, Conditional Requirement 1.3.2.1', () => {
     let client: Client;
 
     beforeEach(() => {
@@ -320,7 +320,7 @@ describe('OpenFeatureClient', () => {
       });
     });
 
-    describe('Requirement 1.4.1', () => {
+    describe('Condition 1.4.2, Conditional Requirement 1.4.2.1', () => {
       let client: Client;
 
       beforeEach(() => {
@@ -383,7 +383,7 @@ describe('OpenFeatureClient', () => {
     });
   });
 
-  describe('Requirement 1.4.3.1', () => {
+  describe('Condition 1.4.4, Conditional Requirement 1.4.4.1', () => {
     describe('generic support', () => {
       it('should support generics', () => {
         // No generic information exists at runtime, but this test has some value in ensuring the generic args still exist in the typings.
@@ -485,25 +485,25 @@ describe('OpenFeatureClient', () => {
         expect(details).toBeDefined();
       });
 
-      describe('Requirement 1.4.2, 1.4.3', () => {
+      describe('Requirement 1.4.3', () => {
         it('should contain flag value', () => {
           expect(details.value).toEqual(NUMBER_VALUE);
         });
       });
 
-      describe('Requirement 1.4.4', () => {
+      describe('Requirement 1.4.5', () => {
         it('should contain flag key', () => {
           expect(details.flagKey).toEqual(flagKey);
         });
       });
 
-      describe('Requirement 1.4.5', () => {
+      describe('Requirement 1.4.6', () => {
         it('should contain flag variant', () => {
           expect(details.variant).toEqual(NUMBER_VARIANT);
         });
       });
 
-      describe('Requirement 1.4.6', () => {
+      describe('Requirement 1.4.7', () => {
         it('should contain reason', () => {
           expect(details.reason).toEqual(REASON);
         });
@@ -537,7 +537,7 @@ describe('OpenFeatureClient', () => {
         openFeatureErrorDetails = client.getStringDetails('some-flag', defaultStringValue);
       });
 
-      describe('Requirement 1.4.7', () => {
+      describe('Requirement 1.4.8', () => {
         describe('OpenFeatureError', () => {
           it('should contain error code', () => {
             expect(openFeatureErrorDetails.errorCode).toBeTruthy();
@@ -553,14 +553,14 @@ describe('OpenFeatureClient', () => {
         });
       });
 
-      describe('Requirement 1.4.8', () => {
+      describe('Requirement 1.4.9', () => {
         it('should contain error reason', () => {
           expect(nonOpenFeatureErrorDetails.reason).toEqual(StandardResolutionReasons.ERROR);
           expect(openFeatureErrorDetails.reason).toEqual(StandardResolutionReasons.ERROR);
         });
       });
 
-      describe('Requirement 1.4.9', () => {
+      describe('Requirement 1.4.10', () => {
         it('must not throw, must return default', () => {
           nonOpenFeatureErrorDetails = client.getNumberDetails('some-flag', defaultNumberValue);
 
@@ -569,7 +569,7 @@ describe('OpenFeatureClient', () => {
         });
       });
 
-      describe('Requirement 1.4.12', () => {
+      describe('Requirement 1.4.13', () => {
         describe('OpenFeatureError', () => {
           it('should contain "error" message', () => {
             expect(openFeatureErrorDetails.errorMessage).toEqual(OPEN_FEATURE_ERROR_MESSAGE);
@@ -584,7 +584,7 @@ describe('OpenFeatureClient', () => {
       });
     });
 
-    describe('Requirement 1.4.13, Requirement 1.4.14', () => {
+    describe('Requirement 1.4.14, Conditional Requirement 1.4.15.1', () => {
       it('should return immutable `flag metadata` as defined by the provider', () => {
         const flagMetadata = {
           url: 'https://test.dev',
@@ -642,7 +642,7 @@ describe('OpenFeatureClient', () => {
   });
 
   describe('tracking', () => {
-    describe('Requirement 2.7.1, Requirement 6.1.2.1', () => {
+    describe('Condition 2.7.1, Conditional Requirement 6.1.2.1, Requirement 6.1.4', () => {
       const eventName = 'test-tracking-event';
       const trackingValue = 1234;
       const trackingDetails: TrackingEventDetails = {
