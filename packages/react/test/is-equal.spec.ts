@@ -25,6 +25,11 @@ describe('isEqual', () => {
     expect(isEqual(obj1, obj2)).toBe(false);
   });
 
+  it('distinguishes arrays from objects with the same keys', () => {
+    expect(isEqual([], {})).toBe(false);
+    expect(isEqual({ items: { 0: 'a' } }, { items: ['a'] })).toBe(false);
+  });
+
   it('should return true for equal deep objects', () => {
     const obj1 = { name: 'John', age: 30, address: { city: 'New York', country: 'USA' } };
     const obj2 = { name: 'John', age: 30, address: { city: 'New York', country: 'USA' } };

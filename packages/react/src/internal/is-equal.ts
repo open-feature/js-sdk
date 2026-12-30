@@ -13,7 +13,7 @@ export function isEqual(value: unknown, other: unknown): boolean {
     return true;
   }
 
-  if (typeof value !== typeof other) {
+  if (typeof value !== typeof other || Array.isArray(value) !== Array.isArray(other)) {
     return false;
   }
 
