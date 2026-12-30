@@ -223,7 +223,9 @@ export class FeatureFlagService {
     return new Observable<EvaluationDetails<T>>((subscriber) => {
       let currentResult: EvaluationDetails<T> | undefined = undefined;
 
+      let boundProvider = OpenFeature.getProvider(client.metadata.domain);
       const updateValue = () => {
+        boundProvider = OpenFeature.getProvider(client.metadata.domain);
         const updatedEvaluationDetails = resolver(client).call(client, flagKey, defaultValue, options);
         if (!isEqual(updatedEvaluationDetails, currentResult)) {
           currentResult = updatedEvaluationDetails;
@@ -237,9 +239,18 @@ export class FeatureFlagService {
         client.addHandler(ProviderEvents.Ready, updateValue, { signal: controller.signal });
       }
 
-      if (options?.updateOnContextChanged ?? true) {
-        client.addHandler(ProviderEvents.ContextChanged, updateValue, { signal: controller.signal });
-      }
+      client.addHandler(
+        ProviderEvents.ContextChanged,
+        () => {
+          if (
+            (options?.updateOnContextChanged ?? true) ||
+            OpenFeature.getProvider(client.metadata.domain) !== boundProvider
+          ) {
+            updateValue();
+          }
+        },
+        { signal: controller.signal },
+      );
 
       if (options?.updateOnConfigurationChanged ?? true) {
         client.addHandler(

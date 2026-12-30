@@ -440,7 +440,7 @@ export class OpenFeatureAPI
         wrapper.allContextChangesSettled &&
         wrapper.consumePendingContextChanged(wrapper.reconciliationEpoch)
       ) {
-        this.emitContextChanged(domain, wrapper, providerName, providerOwnsEvents);
+        this.emitContextChanged(domain, wrapper, providerName, true);
       }
     };
     try {

@@ -1409,5 +1409,203 @@ describe('Events', () => {
       expect(client.providerStatus).toEqual(ProviderStatus.FATAL);
       expect(contextChangedSpy).toHaveBeenCalledTimes(1);
     });
+
+    it('preserves deferred ContextChanged without overwriting STALE status when Stale intervenes during overlapping legacy changes', async () => {
+      const testDomain = domain + '-stale-deferred';
+      const events = new OpenFeatureEventEmitter();
+      const resolvers: Array<() => void> = [];
+      const provider: Provider = {
+        metadata: { name: 'stale-deferred-provider' },
+        runsOn: 'client',
+        events,
+        onContextChange: () =>
+          new Promise<void>((resolve) => {
+            resolvers.push(resolve);
+          }),
+        resolveBooleanEvaluation: () => ({ value: true }),
+        resolveStringEvaluation: () => ({ value: 'a' }),
+        resolveNumberEvaluation: () => ({ value: 1 }),
+        resolveObjectEvaluation: <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await OpenFeature.setProviderAndWait(testDomain, provider);
+        const client = OpenFeature.getClient(testDomain);
+        const contextChangedSpy = jest.fn();
+        client.addHandler(ProviderEvents.ContextChanged, contextChangedSpy);
+
+        const changeA = OpenFeature.setContext(testDomain, { step: 'a' });
+        const changeB = OpenFeature.setContext(testDomain, { step: 'b' });
+
+        // B completes first while A is still pending, deferring ContextChanged.
+        resolvers[1]();
+        await changeB;
+        expect(contextChangedSpy).not.toHaveBeenCalled();
+
+        // Provider emits Stale before A settles.
+        events.emit(ProviderEvents.Stale);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(client.providerStatus).toEqual(ProviderStatus.STALE);
+
+        // Now A settles: deferred ContextChanged must fire once while keeping STALE status.
+        resolvers[0]();
+        await changeA;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        expect(contextChangedSpy).toHaveBeenCalledTimes(1);
+        expect(client.providerStatus).toEqual(ProviderStatus.STALE);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('still suppresses deferred ContextChanged when Error intervenes during overlapping legacy changes', async () => {
+      const testDomain = domain + '-error-deferred';
+      const events = new OpenFeatureEventEmitter();
+      const resolvers: Array<() => void> = [];
+      const provider: Provider = {
+        metadata: { name: 'error-deferred-provider' },
+        runsOn: 'client',
+        events,
+        onContextChange: () =>
+          new Promise<void>((resolve) => {
+            resolvers.push(resolve);
+          }),
+        resolveBooleanEvaluation: () => ({ value: true }),
+        resolveStringEvaluation: () => ({ value: 'a' }),
+        resolveNumberEvaluation: () => ({ value: 1 }),
+        resolveObjectEvaluation: <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        await OpenFeature.setProviderAndWait(testDomain, provider);
+        const client = OpenFeature.getClient(testDomain);
+        const contextChangedSpy = jest.fn();
+        client.addHandler(ProviderEvents.ContextChanged, contextChangedSpy);
+
+        const changeA = OpenFeature.setContext(testDomain, { step: 'a' });
+        const changeB = OpenFeature.setContext(testDomain, { step: 'b' });
+
+        resolvers[1]();
+        await changeB;
+        expect(contextChangedSpy).not.toHaveBeenCalled();
+
+        events.emit(ProviderEvents.Error, { message: 'later failure' });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        expect(client.providerStatus).toEqual(ProviderStatus.ERROR);
+
+        resolvers[0]();
+        await changeA;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        expect(contextChangedSpy).not.toHaveBeenCalled();
+        expect(client.providerStatus).toEqual(ProviderStatus.ERROR);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('completes legacy onContextChange when the provider emits Reconciling during the operation', async () => {
+      const testDomain = domain + '-legacy-emits-reconciling';
+      const events = new OpenFeatureEventEmitter();
+      let shouldReject = false;
+      const provider: Provider = {
+        metadata: { name: 'legacy-reconciling-provider' },
+        runsOn: 'client',
+        events,
+        onContextChange: async () => {
+          events.emit(ProviderEvents.Reconciling);
+          await Promise.resolve();
+          if (shouldReject) {
+            throw new Error('reconcile boom');
+          }
+        },
+        resolveBooleanEvaluation: () => ({ value: true }),
+        resolveStringEvaluation: () => ({ value: 'a' }),
+        resolveNumberEvaluation: () => ({ value: 1 }),
+        resolveObjectEvaluation: <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        await OpenFeature.setProviderAndWait(testDomain, provider);
+        const client = OpenFeature.getClient(testDomain);
+        const contextChangedSpy = jest.fn();
+        const errorHandlerSpy = jest.fn();
+        client.addHandler(ProviderEvents.ContextChanged, contextChangedSpy);
+        client.addHandler(ProviderEvents.Error, errorHandlerSpy);
+
+        await OpenFeature.setContext(testDomain, { phase: 'ok' });
+        expect(client.providerStatus).toEqual(ProviderStatus.READY);
+        expect(contextChangedSpy).toHaveBeenCalledTimes(1);
+
+        shouldReject = true;
+        await OpenFeature.setContext(testDomain, { phase: 'fail' });
+        expect(client.providerStatus).toEqual(ProviderStatus.ERROR);
+        expect(errorHandlerSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        warnSpy.mockRestore();
+        errorSpy.mockRestore();
+      }
+    });
+
+    it('scopes and guards ContextChanged deliveries when rebinding an already-READY owned provider as default', async () => {
+      const sourceDomain = domain + '-owned-default-rebind-src';
+      const namedA = domain + '-owned-default-rebind-a';
+      const namedB = domain + '-owned-default-rebind-b';
+      const otherDomain = domain + '-owned-default-rebind-other';
+      const events = new OpenFeatureEventEmitter();
+      const ownedProvider: Provider = {
+        metadata: { name: 'owned-default-rebind' },
+        runsOn: 'client',
+        emitsLifecycleEvents: true,
+        events,
+        initialize: async () => {
+          events.emit(ProviderEvents.Ready);
+        },
+        resolveBooleanEvaluation: () => ({ value: true }),
+        resolveStringEvaluation: () => ({ value: 'a' }),
+        resolveNumberEvaluation: () => ({ value: 1 }),
+        resolveObjectEvaluation: <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+      const altProvider: Provider = {
+        metadata: { name: 'alt-provider' },
+        runsOn: 'client',
+        resolveBooleanEvaluation: () => ({ value: false }),
+        resolveStringEvaluation: () => ({ value: 'b' }),
+        resolveNumberEvaluation: () => ({ value: 2 }),
+        resolveObjectEvaluation: <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+      };
+
+      try {
+        await OpenFeature.setProviderAndWait(sourceDomain, ownedProvider);
+        await OpenFeature.setProviderAndWait(otherDomain, altProvider);
+
+        const clientA = OpenFeature.getClient(namedA);
+        const clientB = OpenFeature.getClient(namedB);
+        const seenA: Array<EventDetails | undefined> = [];
+        const seenB: Array<EventDetails | undefined> = [];
+        clientA.addHandler(ProviderEvents.ContextChanged, (details) => {
+          seenA.push(details);
+          // Rebind clientB away during clientA's handler; clientB should not receive the stale default notification.
+          OpenFeature.setProvider(namedB, altProvider);
+        });
+        clientB.addHandler(ProviderEvents.ContextChanged, (details) => {
+          seenB.push(details);
+        });
+
+        await OpenFeature.setProviderAndWait(ownedProvider);
+
+        expect(seenA).toHaveLength(1);
+        expect(seenA[0]?.domain).toEqual(namedA);
+        expect(seenA[0]?.clientName).toEqual(namedA);
+        expect(seenB).toHaveLength(0);
+      } finally {
+        await OpenFeature.setProviderAndWait(NOOP_PROVIDER);
+      }
+    });
   });
 });

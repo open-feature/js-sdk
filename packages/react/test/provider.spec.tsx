@@ -8,6 +8,7 @@ import {
   useOpenFeatureClient,
   useWhenProviderReady,
   useContextMutator,
+  useFlag,
   useStringFlagValue,
 } from '../src';
 import { TestingProvider } from './test.utils';
@@ -604,6 +605,72 @@ describe('OpenFeatureProvider', () => {
         expect(screen.queryByText('loading rebind')).toBeNull();
         expect(readySpy).not.toHaveBeenCalled();
         clientB.removeHandler(ProviderEvents.Ready, readySpy);
+      });
+
+      it('refreshes mounted flags with updateOnContextChanged=false when rebinding an already-READY owned provider', async () => {
+        const domainA = 'owned-rebind-optout-a';
+        const domainB = 'owned-rebind-optout-b';
+
+        class ReadyOwnedProvider extends TypedInMemoryProvider {
+          get emitsLifecycleEvents(): boolean {
+            return true;
+          }
+
+          async initialize(): Promise<void> {
+            this.events.emit(ProviderEvents.Ready);
+          }
+        }
+
+        const providerQ = new ReadyOwnedProvider({
+          greeting: {
+            disabled: false,
+            variants: { initial: 'from-q', updated: 'from-q-ctx' },
+            defaultVariant: 'initial',
+            contextEvaluator: (ctx) => (ctx.step === 'ctx' ? 'updated' : 'initial'),
+          },
+        });
+        const providerP = new ReadyOwnedProvider({
+          greeting: {
+            disabled: false,
+            variants: { next: 'from-p', ctx: 'from-p-ctx' },
+            defaultVariant: 'next',
+            contextEvaluator: (ctx) => (ctx.step === 'ctx2' ? 'ctx' : 'next'),
+          },
+        });
+
+        await OpenFeature.setProviderAndWait(domainA, providerP);
+        await OpenFeature.setProviderAndWait(domainB, providerQ);
+
+        function OptOutFlag() {
+          const { value } = useFlag('greeting', 'fallback', { updateOnContextChanged: false });
+          return <div data-testid="optout-flag">{value}</div>;
+        }
+
+        render(
+          <OpenFeatureProvider domain={domainB}>
+            <OptOutFlag />
+          </OpenFeatureProvider>,
+        );
+
+        expect(screen.getByTestId('optout-flag')).toHaveTextContent('from-q');
+
+        // Plain context change should not update when updateOnContextChanged=false.
+        await act(async () => {
+          await OpenFeature.setContext(domainB, { step: 'ctx' });
+        });
+        expect(screen.getByTestId('optout-flag')).toHaveTextContent('from-q');
+
+        // Rebinding an already-READY owned provider to domainB must refresh the flag.
+        await act(async () => {
+          await OpenFeature.setProviderAndWait(domainB, providerP);
+        });
+        expect(await screen.findByTestId('optout-flag')).toHaveTextContent('from-p');
+
+        // Subsequent plain context changes on the newly bound provider must still be ignored.
+        await act(async () => {
+          await OpenFeature.setContext(domainB, { step: 'ctx2' });
+        });
+        expect(screen.getByTestId('optout-flag')).toHaveTextContent('from-p');
       });
     });
 
