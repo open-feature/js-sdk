@@ -29,6 +29,26 @@ export class InMemoryProvider implements Provider {
   }
 
   /**
+   * Indicates that this provider emits its own lifecycle events unless a subclass
+   * overrides `initialize` without explicitly re-declaring `emitsLifecycleEvents`.
+   * @returns {boolean} True when using the built-in lifecycle-emitting initializer.
+   */
+  get emitsLifecycleEvents(): boolean {
+    return (
+      !Object.prototype.hasOwnProperty.call(this, 'initialize') &&
+      Object.getPrototypeOf(this)?.initialize === InMemoryProvider.prototype.initialize &&
+      !Object.prototype.hasOwnProperty.call(this, 'onContextChange') &&
+      typeof (this as Partial<Provider>).onContextChange !== 'function'
+    );
+  }
+
+  async initialize(): Promise<void> {
+    if (this.emitsLifecycleEvents) {
+      this.events.emit(ProviderEvents.Ready);
+    }
+  }
+
+  /**
    * Overwrites the configured flags.
    * @param { FlagConfiguration } flagConfiguration new flag configuration
    */

@@ -370,6 +370,31 @@ export class OpenFeatureAPI
     this._domainScopedContext.clear();
   }
 
+  private isBoundWrapperActive(
+    domain: string | undefined,
+    wrapper: ProviderWrapper<Provider, ClientProviderStatus>,
+  ): boolean {
+    return typeof this.isActiveWrapper === 'function' ? this.isActiveWrapper(domain, wrapper) : true;
+  }
+
+  private emitContextChanged(
+    domain: string | undefined,
+    wrapper: ProviderWrapper<Provider, ClientProviderStatus>,
+    providerName: string,
+    preserveStatus = false,
+  ): void {
+    if (!this.isBoundWrapperActive(domain, wrapper)) {
+      return;
+    }
+    if (!preserveStatus) {
+      wrapper.status = this._statusEnumType.READY;
+    }
+    this.getAssociatedEventEmitters(domain).forEach((emitter) => {
+      emitter?.emit(ProviderEvents.ContextChanged, { clientName: domain, domain, providerName });
+    });
+    this._apiEmitter?.emit(ProviderEvents.ContextChanged, { clientName: domain, domain, providerName });
+  }
+
   private async runProviderContextChangeHandler(
     domain: string | undefined,
     wrapper: ProviderWrapper<Provider, ClientProviderStatus>,
@@ -378,7 +403,46 @@ export class OpenFeatureAPI
   ): Promise<void> {
     // this should always be set according to the typings, but let's be defensive considering JS
     const providerName = wrapper.provider?.metadata?.name || 'unnamed-provider';
+    const hasContextChangeHandler = typeof wrapper.provider.onContextChange === 'function';
+    const providerOwnsEvents =
+      typeof this.ownsLifecycleEvents === 'function'
+        ? this.ownsLifecycleEvents(wrapper.provider)
+        : wrapper.provider.emitsLifecycleEvents === true;
+    const ownsEvents = hasContextChangeHandler && providerOwnsEvents;
 
+    if (hasContextChangeHandler && !ownsEvents) {
+      this._logger.warn(
+        `Provider '${providerName}' relies on deprecated SDK-synthesized context-change lifecycle events; set emitsLifecycleEvents = true and emit PROVIDER_RECONCILING/PROVIDER_CONTEXT_CHANGED/PROVIDER_ERROR during onContextChange() instead.`,
+      );
+    }
+
+    if (ownsEvents) {
+      try {
+        await wrapper.provider.onContextChange?.(oldContext, newContext);
+      } catch (err) {
+        const error = err as Error | undefined;
+        const message = `Error running ${providerName}'s context change handler: ${error?.message}`;
+        this._logger?.error(`${message}`, err);
+      }
+      return;
+    }
+
+    let hasPendingContextChange = false;
+    const supportsEpochTracking =
+      typeof wrapper.advanceReconciliationEpoch === 'function' &&
+      typeof wrapper.markPendingContextChanged === 'function' &&
+      typeof wrapper.consumePendingContextChanged === 'function';
+    const callEpoch = supportsEpochTracking ? wrapper.advanceReconciliationEpoch() : 0;
+    const isCurrentEpoch = () => !supportsEpochTracking || callEpoch === wrapper.reconciliationEpoch;
+    const settleDeferredContextChanged = () => {
+      if (
+        supportsEpochTracking &&
+        wrapper.allContextChangesSettled &&
+        wrapper.consumePendingContextChanged(wrapper.reconciliationEpoch)
+      ) {
+        this.emitContextChanged(domain, wrapper, providerName, true);
+      }
+    };
     try {
       if (typeof wrapper.provider.onContextChange === 'function') {
         const maybePromise = wrapper.provider.onContextChange(oldContext, newContext);
@@ -386,37 +450,57 @@ export class OpenFeatureAPI
         // only reconcile if the onContextChange method returns a promise
         if (maybePromise && typeof maybePromise?.then === 'function') {
           wrapper.incrementPendingContextChanges();
-          wrapper.status = this._statusEnumType.RECONCILING;
-          this.getAssociatedEventEmitters(domain).forEach((emitter) => {
-            emitter?.emit(ProviderEvents.Reconciling, { domain, providerName });
-          });
-          this._apiEmitter?.emit(ProviderEvents.Reconciling, { domain, providerName });
+          hasPendingContextChange = true;
+          if (isCurrentEpoch()) {
+            wrapper.status = this._statusEnumType.RECONCILING;
+            this.getAssociatedEventEmitters(domain).forEach((emitter) => {
+              emitter?.emit(ProviderEvents.Reconciling, { domain, providerName });
+            });
+            this._apiEmitter?.emit(ProviderEvents.Reconciling, { domain, providerName });
+          }
 
           await maybePromise;
           wrapper.decrementPendingContextChanges();
+          hasPendingContextChange = false;
         }
       }
-      // only run the event handlers, and update the state if the onContextChange method succeeded
-      wrapper.status = this._statusEnumType.READY;
-      if (wrapper.allContextChangesSettled) {
-        this.getAssociatedEventEmitters(domain).forEach((emitter) => {
-          emitter?.emit(ProviderEvents.ContextChanged, { clientName: domain, domain, providerName });
-        });
-        this._apiEmitter?.emit(ProviderEvents.ContextChanged, { clientName: domain, domain, providerName });
+      if (!this.isBoundWrapperActive(domain, wrapper)) {
+        return;
       }
+      if (isCurrentEpoch()) {
+        if (!providerOwnsEvents) {
+          wrapper.status = this._statusEnumType.READY;
+        }
+        if (wrapper.allContextChangesSettled) {
+          this.emitContextChanged(domain, wrapper, providerName, providerOwnsEvents);
+        } else if (supportsEpochTracking) {
+          // Defer ContextChanged until earlier in-flight context changes settle.
+          wrapper.markPendingContextChanged(callEpoch);
+        }
+        return;
+      }
+      settleDeferredContextChanged();
     } catch (err) {
       // run error handlers instead
-      wrapper.decrementPendingContextChanges();
-      wrapper.status = this._statusEnumType.ERROR;
-      if (wrapper.allContextChangesSettled) {
-        const error = err as Error | undefined;
-        const message = `Error running ${providerName}'s context change handler: ${error?.message}`;
-        this._logger?.error(`${message}`, err);
-        this.getAssociatedEventEmitters(domain).forEach((emitter) => {
-          emitter?.emit(ProviderEvents.Error, { clientName: domain, domain, providerName, message });
-        });
-        this._apiEmitter?.emit(ProviderEvents.Error, { clientName: domain, domain, providerName, message });
+      if (hasPendingContextChange) {
+        wrapper.decrementPendingContextChanges();
       }
+      if (!this.isBoundWrapperActive(domain, wrapper)) {
+        return;
+      }
+      if (!isCurrentEpoch()) {
+        settleDeferredContextChanged();
+        return;
+      }
+      wrapper.status = this._statusEnumType.ERROR;
+      wrapper.advanceSettlementEpoch?.();
+      const error = err as Error | undefined;
+      const message = `Error running ${providerName}'s context change handler: ${error?.message}`;
+      this._logger?.error(`${message}`, err);
+      this.getAssociatedEventEmitters(domain).forEach((emitter) => {
+        emitter?.emit(ProviderEvents.Error, { clientName: domain, domain, providerName, message });
+      });
+      this._apiEmitter?.emit(ProviderEvents.Error, { clientName: domain, domain, providerName, message });
     }
   }
 }

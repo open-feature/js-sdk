@@ -12,7 +12,7 @@ import type {
   ObjectFlagKey,
   StringFlagKey,
 } from '@openfeature/web-sdk';
-import { ProviderEvents, ProviderStatus } from '@openfeature/web-sdk';
+import { OpenFeature, ProviderEvents, ProviderStatus } from '@openfeature/web-sdk';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   DEFAULT_OPTIONS,
@@ -319,6 +319,7 @@ function attachHandlersAndResolve<T extends FlagValue>(
   // Maintain mutable references so event handlers stay stable while evaluating the latest render inputs.
   const evaluationInputsRef = useRef<EvaluationInputs<T>>({ client, flagKey, defaultValue, resolver, options });
   const evaluationDetailsRef = useRef<EvaluationDetails<T>>(evaluationDetails);
+  const boundProviderRef = useRef(provider);
 
   useEffect(() => {
     evaluationInputsRef.current = { client, flagKey, defaultValue, resolver, options };
@@ -327,6 +328,7 @@ function attachHandlersAndResolve<T extends FlagValue>(
 
   const updateEvaluationDetailsCallback = useCallback(() => {
     const { client, flagKey, defaultValue, resolver, options } = evaluationInputsRef.current;
+    boundProviderRef.current = OpenFeature.getProvider(client.metadata.domain);
     const updatedEvaluationDetails = resolver(client).call(client, flagKey, defaultValue, options);
 
     /**
@@ -360,14 +362,23 @@ function attachHandlersAndResolve<T extends FlagValue>(
 
   useEffect(() => {
     const controller = new AbortController();
+    boundProviderRef.current = OpenFeature.getProvider(client.metadata.domain);
     // Always register the Ready handler to catch provider initialization
     // even if current status is already READY (e.g., from a NoOp provider)
     client.addHandler(ProviderEvents.Ready, updateEvaluationDetailsCallback, { signal: controller.signal });
 
-    if (defaultedOptions.updateOnContextChanged) {
-      // update when the context changes
-      client.addHandler(ProviderEvents.ContextChanged, updateEvaluationDetailsCallback, { signal: controller.signal });
-    }
+    // Re-evaluate on context changes when enabled, and always re-evaluate when an already-READY
+    // owned provider is rebound to this domain (which emits ContextChanged rather than Ready).
+    client.addHandler(
+      ProviderEvents.ContextChanged,
+      () => {
+        const currentProvider = OpenFeature.getProvider(client.metadata.domain);
+        if (defaultedOptions.updateOnContextChanged || currentProvider !== boundProviderRef.current) {
+          updateEvaluationDetailsCallback();
+        }
+      },
+      { signal: controller.signal },
+    );
 
     if (defaultedOptions.updateOnConfigurationChanged) {
       // update when the provider configuration changes

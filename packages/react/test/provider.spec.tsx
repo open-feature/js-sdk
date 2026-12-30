@@ -1,5 +1,5 @@
 import type { EvaluationContext } from '@openfeature/web-sdk';
-import { TypedInMemoryProvider, OpenFeature, ProviderEvents } from '@openfeature/web-sdk';
+import { TypedInMemoryProvider, OpenFeature, ProviderEvents, ProviderStatus } from '@openfeature/web-sdk';
 import '@testing-library/jest-dom'; // see: https://testing-library.com/docs/react-testing-library/setup
 import { render, renderHook, screen, waitFor, fireEvent, act } from '@testing-library/react';
 import * as React from 'react';
@@ -8,6 +8,7 @@ import {
   useOpenFeatureClient,
   useWhenProviderReady,
   useContextMutator,
+  useFlag,
   useStringFlagValue,
 } from '../src';
 import { TestingProvider } from './test.utils';
@@ -184,6 +185,492 @@ describe('OpenFeatureProvider', () => {
         expect(screen.queryByText(FALLBACK)).toBeInTheDocument();
         // eventually we should the value
         await waitFor(() => expect(screen.queryByText('👍')).toBeVisible(), { timeout: DELAY * 2 });
+      });
+
+      it.each([false, true])('resumes Suspense after initialization (provider owns events: %s)', async (ownsEvents) => {
+        const domain = ownsEvents ? 'provider-owned-ready' : 'sdk-owned-ready';
+        let finishInitialization!: () => void;
+        const initialization = new Promise<void>((resolve) => {
+          finishInitialization = resolve;
+        });
+
+        class DeferredProvider extends TypedInMemoryProvider {
+          get emitsLifecycleEvents(): boolean {
+            return ownsEvents;
+          }
+
+          async initialize(): Promise<void> {
+            await initialization;
+            if (ownsEvents) {
+              this.events.emit(ProviderEvents.Ready);
+            }
+          }
+        }
+
+        function Flag() {
+          return <>{useStringFlagValue('greeting', 'default value', { suspendUntilReady: true })}</>;
+        }
+
+        const readyHandler = jest.fn();
+        const client = OpenFeature.getClient(domain);
+        const ready = OpenFeature.setProviderAndWait(
+          domain,
+          new DeferredProvider({
+            greeting: { disabled: false, variants: { enabled: 'hello from provider' }, defaultVariant: 'enabled' },
+          }),
+        );
+        client.addHandler(ProviderEvents.Ready, readyHandler);
+
+        render(
+          <OpenFeatureProvider domain={domain}>
+            <React.Suspense fallback={<div>loading provider</div>}>
+              <Flag />
+            </React.Suspense>
+          </OpenFeatureProvider>,
+        );
+
+        expect(screen.queryByText('loading provider')).not.toBeNull();
+        expect(screen.queryByText('default value')).toBeNull();
+        expect(client.providerStatus).toBe(ProviderStatus.NOT_READY);
+        expect(readyHandler).not.toHaveBeenCalled();
+
+        await act(async () => {
+          finishInitialization();
+          await ready;
+        });
+
+        expect(await screen.findByText('hello from provider')).toBeTruthy();
+        expect(screen.queryByText('loading provider')).toBeNull();
+        expect(client.providerStatus).toBe(ProviderStatus.READY);
+        expect(readyHandler).toHaveBeenCalledTimes(1);
+        client.removeHandler(ProviderEvents.Ready, readyHandler);
+      });
+
+      it('delivers initialization Ready and resumes Suspense when another domain starts reconciliation during settlement', async () => {
+        const domainA = 'legacy-reconcile-settlement-a';
+        const domainB = 'legacy-reconcile-settlement-b';
+        let finishInitialization!: () => void;
+        const initialization = new Promise<void>((resolve) => {
+          finishInitialization = resolve;
+        });
+        let finishReconciliation!: () => void;
+        const reconciliation = new Promise<void>((resolve) => {
+          finishReconciliation = resolve;
+        });
+
+        class DeferredLegacyProvider extends TypedInMemoryProvider {
+          get emitsLifecycleEvents(): boolean {
+            return false;
+          }
+
+          async initialize(): Promise<void> {
+            await initialization;
+          }
+
+          async onContextChange(): Promise<void> {
+            await reconciliation;
+          }
+        }
+
+        function Flag() {
+          return <>{useStringFlagValue('greeting', 'default value', { suspendUntilReady: true })}</>;
+        }
+
+        const provider = new DeferredLegacyProvider({
+          greeting: { disabled: false, variants: { enabled: 'hello during reconcile' }, defaultVariant: 'enabled' },
+        });
+        const clientA = OpenFeature.getClient(domainA);
+        const clientB = OpenFeature.getClient(domainB);
+        const domainAReadyHandler = jest.fn(() => {
+          void OpenFeature.setContext(domainB, { triggered: true });
+        });
+        const domainBReadyHandler = jest.fn();
+
+        const readyA = OpenFeature.setProviderAndWait(domainA, provider);
+        const readyB = OpenFeature.setProviderAndWait(domainB, provider);
+        clientA.addHandler(ProviderEvents.Ready, domainAReadyHandler);
+        clientB.addHandler(ProviderEvents.Ready, domainBReadyHandler);
+
+        render(
+          <OpenFeatureProvider domain={domainB}>
+            <React.Suspense fallback={<div>loading provider</div>}>
+              <Flag />
+            </React.Suspense>
+          </OpenFeatureProvider>,
+        );
+
+        expect(screen.queryByText('loading provider')).not.toBeNull();
+        expect(clientB.providerStatus).toBe(ProviderStatus.NOT_READY);
+
+        await act(async () => {
+          finishInitialization();
+          await Promise.all([readyA, readyB]);
+        });
+
+        expect(await screen.findByText('hello during reconcile')).toBeTruthy();
+        expect(screen.queryByText('loading provider')).toBeNull();
+        expect(domainAReadyHandler).toHaveBeenCalledTimes(1);
+        expect(domainBReadyHandler).toHaveBeenCalledTimes(1);
+        expect(clientB.providerStatus).toBe(ProviderStatus.RECONCILING);
+
+        await act(async () => {
+          finishReconciliation();
+          await reconciliation;
+        });
+
+        expect(clientB.providerStatus).toBe(ProviderStatus.READY);
+        clientA.removeHandler(ProviderEvents.Ready, domainAReadyHandler);
+        clientB.removeHandler(ProviderEvents.Ready, domainBReadyHandler);
+      });
+
+      it('resumes Suspense when legacy initialization Error triggers synchronous setContext recovery', async () => {
+        const domainA = 'legacy-error-sync-recovery-a';
+        const domainB = 'legacy-error-sync-recovery-b';
+        let rejectInitialization!: (err: Error) => void;
+        const initialization = new Promise<void>((_, reject) => {
+          rejectInitialization = reject;
+        });
+
+        class RecoverableLegacyProvider extends TypedInMemoryProvider {
+          get emitsLifecycleEvents(): boolean {
+            return false;
+          }
+
+          async initialize(): Promise<void> {
+            await initialization;
+          }
+
+          onContextChange(): void {}
+        }
+
+        function Flag() {
+          return <>{useStringFlagValue('greeting', 'default value', { suspendUntilReady: true })}</>;
+        }
+
+        const provider = new RecoverableLegacyProvider({
+          greeting: { disabled: false, variants: { enabled: 'recovered greeting' }, defaultVariant: 'enabled' },
+        });
+        const clientA = OpenFeature.getClient(domainA);
+        const clientB = OpenFeature.getClient(domainB);
+        const domainAErrorHandler = jest.fn(() => {
+          void OpenFeature.setContext(domainB, { recovered: true });
+        });
+
+        const initA = OpenFeature.setProviderAndWait(domainA, provider);
+        const initB = OpenFeature.setProviderAndWait(domainB, provider);
+        clientA.addHandler(ProviderEvents.Error, domainAErrorHandler);
+
+        render(
+          <OpenFeatureProvider domain={domainB}>
+            <React.Suspense fallback={<div>loading provider</div>}>
+              <Flag />
+            </React.Suspense>
+          </OpenFeatureProvider>,
+        );
+
+        expect(screen.queryByText('loading provider')).not.toBeNull();
+        expect(clientB.providerStatus).toBe(ProviderStatus.NOT_READY);
+
+        await act(async () => {
+          rejectInitialization(new Error('init failed'));
+          await Promise.allSettled([initA, initB]);
+        });
+
+        expect(await screen.findByText('recovered greeting')).toBeTruthy();
+        expect(screen.queryByText('loading provider')).toBeNull();
+        expect(domainAErrorHandler).toHaveBeenCalledTimes(1);
+        expect(clientB.providerStatus).toBe(ProviderStatus.READY);
+        clientA.removeHandler(ProviderEvents.Error, domainAErrorHandler);
+      });
+
+      it('delivers initialization Ready and resumes Suspense when opted-in provider starts reconciliation during settlement', async () => {
+        const domainA = 'owned-reconcile-settlement-a';
+        const domainB = 'owned-reconcile-settlement-b';
+        let finishInitialization!: () => void;
+        const initialization = new Promise<void>((resolve) => {
+          finishInitialization = resolve;
+        });
+
+        class OwnedReconcileProvider extends TypedInMemoryProvider {
+          get emitsLifecycleEvents(): boolean {
+            return true;
+          }
+
+          async initialize(): Promise<void> {
+            await initialization;
+            this.events.emit(ProviderEvents.Ready);
+          }
+
+          onContextChange(): void {
+            this.events.emit(ProviderEvents.Reconciling);
+          }
+        }
+
+        function Flag() {
+          return <>{useStringFlagValue('greeting', 'default value', { suspendUntilReady: true })}</>;
+        }
+
+        const provider = new OwnedReconcileProvider({
+          greeting: { disabled: false, variants: { enabled: 'owned ready greeting' }, defaultVariant: 'enabled' },
+        });
+        const clientA = OpenFeature.getClient(domainA);
+        const clientB = OpenFeature.getClient(domainB);
+        const domainAReadyHandler = jest.fn(() => {
+          void OpenFeature.setContext(domainB, { triggered: true });
+        });
+        const domainBReadyHandler = jest.fn();
+
+        const initA = OpenFeature.setProviderAndWait(domainA, provider);
+        const initB = OpenFeature.setProviderAndWait(domainB, provider);
+        clientA.addHandler(ProviderEvents.Ready, domainAReadyHandler);
+        clientB.addHandler(ProviderEvents.Ready, domainBReadyHandler);
+
+        render(
+          <OpenFeatureProvider domain={domainB}>
+            <React.Suspense fallback={<div>loading provider</div>}>
+              <Flag />
+            </React.Suspense>
+          </OpenFeatureProvider>,
+        );
+
+        expect(screen.queryByText('loading provider')).not.toBeNull();
+        expect(clientB.providerStatus).toBe(ProviderStatus.NOT_READY);
+
+        await act(async () => {
+          finishInitialization();
+          await Promise.all([initA, initB]);
+        });
+
+        expect(await screen.findByText('owned ready greeting')).toBeTruthy();
+        expect(screen.queryByText('loading provider')).toBeNull();
+        expect(domainAReadyHandler).toHaveBeenCalledTimes(1);
+        expect(domainBReadyHandler).toHaveBeenCalledTimes(1);
+        expect(clientB.providerStatus).toBe(ProviderStatus.RECONCILING);
+        clientA.removeHandler(ProviderEvents.Ready, domainAReadyHandler);
+        clientB.removeHandler(ProviderEvents.Ready, domainBReadyHandler);
+      });
+
+      it('resumes Suspense when shared provider transitions to Stale during initialization or reconciliation', async () => {
+        const domainA = 'owned-stale-init-a';
+        const domainB = 'owned-stale-init-b';
+        const domainC = 'owned-stale-reconcile';
+        let finishInitialization!: () => void;
+        const initialization = new Promise<void>((resolve) => {
+          finishInitialization = resolve;
+        });
+        let finishReconciliation!: () => void;
+        const reconciliation = new Promise<void>((resolve) => {
+          finishReconciliation = resolve;
+        });
+
+        class StaleEmittingProvider extends TypedInMemoryProvider {
+          get emitsLifecycleEvents(): boolean {
+            return true;
+          }
+
+          async initialize(): Promise<void> {
+            await initialization;
+            this.events.emit(ProviderEvents.Ready);
+          }
+
+          async onContextChange(): Promise<void> {
+            this.events.emit(ProviderEvents.Reconciling);
+            await reconciliation;
+            this.events.emit(ProviderEvents.Stale);
+          }
+        }
+
+        function Flag({ testId }: { testId?: string }) {
+          const val = useStringFlagValue('greeting', 'default value', { suspendUntilReady: true });
+          return <div data-testid={testId}>{val}</div>;
+        }
+
+        function ReconcileFlag() {
+          const val = useStringFlagValue('greeting', 'default value', {
+            suspendUntilReady: true,
+            suspendWhileReconciling: true,
+          });
+          return <div data-testid="reconcile-flag">{val}</div>;
+        }
+
+        const provider = new StaleEmittingProvider({
+          greeting: { disabled: false, variants: { enabled: 'stale ready greeting' }, defaultVariant: 'enabled' },
+        });
+        const clientA = OpenFeature.getClient(domainA);
+        const domainAReadyHandler = jest.fn(() => {
+          provider.events.emit(ProviderEvents.Stale);
+        });
+
+        const initA = OpenFeature.setProviderAndWait(domainA, provider);
+        const initB = OpenFeature.setProviderAndWait(domainB, provider);
+        clientA.addHandler(ProviderEvents.Ready, domainAReadyHandler);
+
+        render(
+          <OpenFeatureProvider domain={domainB}>
+            <React.Suspense fallback={<div>loading stale init</div>}>
+              <Flag testId="init-flag" />
+            </React.Suspense>
+          </OpenFeatureProvider>,
+        );
+
+        expect(screen.queryByText('loading stale init')).not.toBeNull();
+
+        await act(async () => {
+          finishInitialization();
+          await Promise.all([initA, initB]);
+        });
+
+        expect(await screen.findByTestId('init-flag')).toHaveTextContent('stale ready greeting');
+        expect(screen.queryByText('loading stale init')).toBeNull();
+        clientA.removeHandler(ProviderEvents.Ready, domainAReadyHandler);
+
+        await OpenFeature.setProviderAndWait(domainC, provider);
+        void OpenFeature.setContext(domainC, { trigger: 'stale-reconcile' });
+
+        render(
+          <OpenFeatureProvider domain={domainC}>
+            <React.Suspense fallback={<div>loading stale reconcile</div>}>
+              <ReconcileFlag />
+            </React.Suspense>
+          </OpenFeatureProvider>,
+        );
+
+        expect(screen.queryByText('loading stale reconcile')).not.toBeNull();
+
+        await act(async () => {
+          finishReconciliation();
+          await reconciliation;
+        });
+
+        expect(await screen.findByTestId('reconcile-flag')).toHaveTextContent('stale ready greeting');
+        expect(screen.queryByText('loading stale reconcile')).toBeNull();
+      });
+
+      it('clears Suspense when binding an already-READY owned provider to a suspended domain without synthesizing Ready', async () => {
+        const domainA = 'owned-rebind-ready-a';
+        const domainB = 'owned-rebind-ready-b';
+
+        class PendingOwnedProvider extends TypedInMemoryProvider {
+          get emitsLifecycleEvents(): boolean {
+            return true;
+          }
+
+          async initialize(): Promise<void> {
+            return new Promise<void>(() => {});
+          }
+        }
+
+        class ReadyOwnedProvider extends TypedInMemoryProvider {
+          get emitsLifecycleEvents(): boolean {
+            return true;
+          }
+
+          async initialize(): Promise<void> {
+            this.events.emit(ProviderEvents.Ready);
+          }
+        }
+
+        function SuspendedFlag() {
+          const val = useStringFlagValue('greeting', 'default value', { suspendUntilReady: true });
+          return <div data-testid="rebound-flag">{val}</div>;
+        }
+
+        const readyProvider = new ReadyOwnedProvider({
+          greeting: { disabled: false, variants: { enabled: 'rebound ready value' }, defaultVariant: 'enabled' },
+        });
+        await OpenFeature.setProviderAndWait(domainA, readyProvider);
+
+        const pendingProvider = new PendingOwnedProvider();
+        void OpenFeature.setProviderAndWait(domainB, pendingProvider);
+
+        const clientB = OpenFeature.getClient(domainB);
+        const readySpy = jest.fn();
+        clientB.addHandler(ProviderEvents.Ready, readySpy);
+
+        render(
+          <OpenFeatureProvider domain={domainB}>
+            <React.Suspense fallback={<div>loading rebind</div>}>
+              <SuspendedFlag />
+            </React.Suspense>
+          </OpenFeatureProvider>,
+        );
+
+        expect(screen.queryByText('loading rebind')).not.toBeNull();
+
+        await act(async () => {
+          await OpenFeature.setProviderAndWait(domainB, readyProvider);
+        });
+
+        expect(await screen.findByTestId('rebound-flag')).toHaveTextContent('rebound ready value');
+        expect(screen.queryByText('loading rebind')).toBeNull();
+        expect(readySpy).not.toHaveBeenCalled();
+        clientB.removeHandler(ProviderEvents.Ready, readySpy);
+      });
+
+      it('refreshes mounted flags with updateOnContextChanged=false when rebinding an already-READY owned provider', async () => {
+        const domainA = 'owned-rebind-optout-a';
+        const domainB = 'owned-rebind-optout-b';
+
+        class ReadyOwnedProvider extends TypedInMemoryProvider {
+          get emitsLifecycleEvents(): boolean {
+            return true;
+          }
+
+          async initialize(): Promise<void> {
+            this.events.emit(ProviderEvents.Ready);
+          }
+        }
+
+        const providerQ = new ReadyOwnedProvider({
+          greeting: {
+            disabled: false,
+            variants: { initial: 'from-q', updated: 'from-q-ctx' },
+            defaultVariant: 'initial',
+            contextEvaluator: (ctx) => (ctx.step === 'ctx' ? 'updated' : 'initial'),
+          },
+        });
+        const providerP = new ReadyOwnedProvider({
+          greeting: {
+            disabled: false,
+            variants: { next: 'from-p', ctx: 'from-p-ctx' },
+            defaultVariant: 'next',
+            contextEvaluator: (ctx) => (ctx.step === 'ctx2' ? 'ctx' : 'next'),
+          },
+        });
+
+        await OpenFeature.setProviderAndWait(domainA, providerP);
+        await OpenFeature.setProviderAndWait(domainB, providerQ);
+
+        function OptOutFlag() {
+          const { value } = useFlag('greeting', 'fallback', { updateOnContextChanged: false });
+          return <div data-testid="optout-flag">{value}</div>;
+        }
+
+        render(
+          <OpenFeatureProvider domain={domainB}>
+            <OptOutFlag />
+          </OpenFeatureProvider>,
+        );
+
+        expect(screen.getByTestId('optout-flag')).toHaveTextContent('from-q');
+
+        // Plain context change should not update when updateOnContextChanged=false.
+        await act(async () => {
+          await OpenFeature.setContext(domainB, { step: 'ctx' });
+        });
+        expect(screen.getByTestId('optout-flag')).toHaveTextContent('from-q');
+
+        // Rebinding an already-READY owned provider to domainB must refresh the flag.
+        await act(async () => {
+          await OpenFeature.setProviderAndWait(domainB, providerP);
+        });
+        expect(await screen.findByTestId('optout-flag')).toHaveTextContent('from-p');
+
+        // Subsequent plain context changes on the newly bound provider must still be ignored.
+        await act(async () => {
+          await OpenFeature.setContext(domainB, { step: 'ctx2' });
+        });
+        expect(screen.getByTestId('optout-flag')).toHaveTextContent('from-p');
       });
     });
 

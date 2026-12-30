@@ -102,6 +102,16 @@ export interface CommonProvider<S extends ClientProviderStatus | ServerProviderS
    */
   readonly domainScoped?: boolean;
 
+  /**
+   * Opt-in marker indicating that this provider owns its lifecycle events
+   * (`PROVIDER_READY`, `PROVIDER_ERROR`, and for client providers
+   * `PROVIDER_RECONCILING`, `PROVIDER_CONTEXT_CHANGED`) by emitting them
+   * directly through `events` during `initialize` / `onContextChange`.
+   * When unset or `false`, the SDK falls back to synthesizing those lifecycle
+   * events (deprecated per OpenFeature spec v0.9.0).
+   */
+  readonly emitsLifecycleEvents?: boolean;
+
   // TODO: in the future we could make this a never to force provider to remove it.
   /**
    * @deprecated the SDK now maintains the provider's state; there's no need for providers to implement this field.
