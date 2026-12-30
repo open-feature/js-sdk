@@ -320,6 +320,42 @@ describe('Events', () => {
       defaultProvider.events?.emit(ProviderEvents.ConfigurationChanged);
     });
 
+    describe('client bound to its own provider', () => {
+      const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+      it('does not run handlers for events from the default provider when the handler was added before binding', async () => {
+        const defaultProvider = new MockProvider({ name: 'default' });
+        const boundProvider = new MockProvider({ name: 'bound' });
+        await OpenFeature.setProviderAndWait(defaultProvider);
+
+        const handler = jest.fn();
+        OpenFeature.getClient(domain).addHandler(ProviderEvents.ConfigurationChanged, handler);
+        await OpenFeature.setProviderAndWait(domain, boundProvider);
+
+        defaultProvider.events?.emit(ProviderEvents.ConfigurationChanged);
+        boundProvider.events?.emit(ProviderEvents.ConfigurationChanged);
+        await flush();
+
+        expect(handler.mock.calls.map(([details]) => details?.providerName)).toEqual(['bound']);
+      });
+
+      it('does not run handlers for events from the default provider when the handler was added after binding', async () => {
+        const defaultProvider = new MockProvider({ name: 'default' });
+        const boundProvider = new MockProvider({ name: 'bound' });
+        await OpenFeature.setProviderAndWait(defaultProvider);
+        await OpenFeature.setProviderAndWait(domain, boundProvider);
+
+        const handler = jest.fn();
+        OpenFeature.getClient(domain).addHandler(ProviderEvents.ConfigurationChanged, handler);
+
+        defaultProvider.events?.emit(ProviderEvents.ConfigurationChanged);
+        boundProvider.events?.emit(ProviderEvents.ConfigurationChanged);
+        await flush();
+
+        expect(handler.mock.calls.map(([details]) => details?.providerName)).toEqual(['bound']);
+      });
+    });
+
     it('handler added while while provider initializing runs', (done) => {
       const provider = new MockProvider({
         name: 'race',
