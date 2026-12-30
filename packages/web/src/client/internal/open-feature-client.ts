@@ -31,6 +31,7 @@ import type { Hook } from '../../hooks';
 import type { Provider } from '../../provider';
 import { ProviderStatus } from '../../provider';
 import type { Client } from './../client';
+import { frozenMetadata } from './frozen-metadata';
 
 type OpenFeatureClientOptions = {
   /**
@@ -234,21 +235,25 @@ export class OpenFeatureClient implements Client {
       ...this.apiContextAccessor(this?.options?.domain),
     };
 
+    // hooks can't change the metadata of the client or the provider, all hooks share one frozen copy
+    let frozenClientMetadata: ClientMetadata | undefined;
+
     // Create hook context instances for each hook (stable object references for the entire evaluation)
     // This ensures hooks can use WeakMaps with hookContext as keys across lifecycle methods
     // NOTE: Uses the reversed order to reduce the number of times we have to calculate the index.
-    const hookContexts = allHooksReversed.map<HookContext>(() =>
-      Object.freeze({
+    const hookContexts = allHooksReversed.map<HookContext>(() => {
+      const clientMetadata = (frozenClientMetadata ??= frozenMetadata(this.metadata));
+      return Object.freeze({
         flagKey,
         defaultValue,
         flagValueType: flagType,
-        clientMetadata: this.metadata,
-        providerMetadata: this._provider.metadata,
+        clientMetadata,
+        providerMetadata: clientMetadata.providerMetadata,
         context,
         logger: this._logger,
         hookData: new MapHookData(),
-      }),
-    );
+      });
+    });
 
     let evaluationDetails: EvaluationDetails<T>;
 
