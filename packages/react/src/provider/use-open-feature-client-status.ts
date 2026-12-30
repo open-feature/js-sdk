@@ -21,7 +21,12 @@ export function useOpenFeatureClientStatus(): ProviderStatus {
     client.addHandler(ProviderEvents.Ready, updateStatus, { signal: controller.signal });
     client.addHandler(ProviderEvents.Stale, updateStatus, { signal: controller.signal });
     client.addHandler(ProviderEvents.Reconciling, updateStatus, { signal: controller.signal });
+    // Older Web SDKs and custom clients may only support lifecycle events.
+    const unsubscribe = client.onProviderChange?.(updateStatus);
+    // A layout effect can replace the provider between render and subscription.
+    updateStatus();
     return () => {
+      unsubscribe?.();
       controller.abort();
     };
   }, [client]);

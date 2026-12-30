@@ -16,4 +16,12 @@ export interface Client
    * Returns the status of the associated provider.
    */
   readonly providerStatus: ProviderStatus;
+
+  /**
+   * Observe a new binding from setProvider or setProviderAndWait before asynchronous initialization
+   * settles. Read providerStatus in the callback to see the new binding's current state.
+   * @param handler Called when the effective provider changes.
+   * @returns A function that removes the subscription.
+   */
+  onProviderChange?(handler: () => void): () => void;
 }

@@ -34,6 +34,9 @@ export class OpenFeatureAPI
   protected _domainScopedProviders: Map<string, ProviderWrapper<Provider, ClientProviderStatus>> = new Map();
   protected _createEventEmitter = () => new OpenFeatureEventEmitter();
 
+  // Key subscribers by the same per-domain emitters used for provider lifecycle events.
+  private readonly providerChangeHandlers = new WeakMap<object, Set<() => void>>();
+
   private constructor() {
     super('client');
   }
@@ -125,7 +128,7 @@ export class OpenFeatureAPI
       }
     }
 
-    await this.setAwaitableProvider(domain, provider);
+    await this.bindProvider(domain, provider);
   }
 
   /**
@@ -185,7 +188,7 @@ export class OpenFeatureAPI
       }
     }
 
-    const maybePromise = this.setAwaitableProvider(domain, provider);
+    const maybePromise = this.bindProvider(domain, provider);
 
     // The setProvider method doesn't return a promise so we need to catch and
     // log any errors that occur during provider initialization to avoid having
@@ -194,6 +197,31 @@ export class OpenFeatureAPI
       this._logger.error('Error during provider initialization:', err);
     });
     return this;
+  }
+
+  private bindProvider(domain: string | undefined, provider?: Provider) {
+    const previous = this.getProviderForClient(domain);
+    try {
+      return this.setAwaitableProvider(domain, provider);
+    } finally {
+      // Closing the old provider can throw after the new binding is already visible.
+      // The new binding is installed synchronously. Ready/Error only fire after initialization,
+      // so mounted consumers otherwise miss the transition to NOT_READY.
+      if (previous !== this.getProviderForClient(domain)) {
+        for (const emitter of this.getAssociatedEventEmitters(domain)) {
+          if (!emitter) continue;
+          const handlers = this.providerChangeHandlers.get(emitter);
+          if (!handlers) continue;
+          for (const handler of [...handlers]) {
+            try {
+              handler();
+            } catch (error) {
+              this._logger.error('Error running provider change handler:', error);
+            }
+          }
+        }
+      }
+    }
   }
 
   /**
@@ -358,6 +386,17 @@ export class OpenFeatureAPI
       () => this.getHooks(),
       () => this._logger,
       { domain, version },
+      (handler) => {
+        const emitter = this.buildAndCacheEventEmitterForClient(domain);
+        const handlers = this.providerChangeHandlers.get(emitter) ?? new Set<() => void>();
+        this.providerChangeHandlers.set(emitter, handlers);
+        // Each subscription has its own lifetime, even for the same callback.
+        const listener = () => handler();
+        handlers.add(listener);
+        return () => {
+          handlers.delete(listener);
+        };
+      },
     );
   }
 

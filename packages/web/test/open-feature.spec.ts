@@ -26,6 +26,59 @@ describe('OpenFeature', () => {
     jest.clearAllMocks();
   });
 
+  it('notifies only clients affected by a provider binding and stops after unsubscribe', async () => {
+    const scoped = OpenFeature.getClient('scoped');
+    const unbound = OpenFeature.getClient('unbound');
+    const root = OpenFeature.getClient();
+    const scopedChange = jest.fn(() => scoped.providerStatus);
+    const unboundChange = jest.fn();
+    const rootChange = jest.fn();
+    const removeScoped = scoped.onProviderChange?.(scopedChange);
+    const removeUnbound = unbound.onProviderChange?.(unboundChange);
+    const removeRoot = root.onProviderChange?.(rootChange);
+    try {
+      const provider = mockProvider();
+      await OpenFeature.setProviderAndWait('scoped', provider);
+      expect(scopedChange).toHaveReturnedWith(ProviderStatus.NOT_READY);
+      expect(unboundChange).not.toHaveBeenCalled();
+      expect(rootChange).not.toHaveBeenCalled();
+
+      OpenFeature.setProvider('scoped', provider);
+      await OpenFeature.setProviderAndWait(mockProvider());
+      expect(scopedChange).toHaveBeenCalledTimes(1);
+      expect(unboundChange).toHaveBeenCalledTimes(1);
+      expect(rootChange).toHaveBeenCalledTimes(1);
+
+      removeScoped?.();
+      OpenFeature.setProvider('scoped', mockProvider());
+      expect(scopedChange).toHaveBeenCalledTimes(1);
+    } finally {
+      removeScoped?.();
+      removeUnbound?.();
+      removeRoot?.();
+    }
+  });
+
+  it('notifies clients when closing the previous provider throws synchronously', async () => {
+    const domain = 'throwing-close';
+    const previous = mockProvider();
+    previous.onClose = () => {
+      throw new Error('cleanup failed');
+    };
+    await OpenFeature.setProviderAndWait(domain, previous);
+    const client = OpenFeature.getClient(domain);
+    const changed = jest.fn(() => client.providerStatus);
+    const unsubscribe = client.onProviderChange?.(changed);
+    try {
+      const next = mockProvider();
+      expect(() => OpenFeature.setProvider(domain, next)).toThrow('cleanup failed');
+      expect(OpenFeature.getProvider(domain)).toBe(next);
+      expect(changed).toHaveReturnedWith(ProviderStatus.NOT_READY);
+    } finally {
+      unsubscribe?.();
+    }
+  });
+
   describe('Requirement 1.1.1', () => {
     it('OpenFeatureAPI should be a singleton', () => {
       expect(OpenFeature === OpenFeatureAPI.getInstance()).toBeTruthy();

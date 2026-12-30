@@ -60,6 +60,7 @@ export class OpenFeatureClient implements Client {
     private readonly apiHooksAccessor: () => Hook[],
     private readonly globalLogger: () => Logger,
     private readonly options: OpenFeatureClientOptions,
+    readonly onProviderChange: (handler: () => void) => () => void,
   ) {}
 
   get metadata(): ClientMetadata {
