@@ -27,6 +27,7 @@ type AnyProviderStatus = ClientProviderStatus | ServerProviderStatus;
  */
 export class ProviderWrapper<P extends CommonProvider<AnyProviderStatus>, S extends AnyProviderStatus> {
   private _pendingContextChanges = 0;
+  private _pendingContextChangedEpoch: number | null = null;
   private _settlementEpoch = 0;
   private _reconciliationEpoch = 0;
 
@@ -62,6 +63,7 @@ export class ProviderWrapper<P extends CommonProvider<AnyProviderStatus>, S exte
 
   advanceSettlementEpoch(): number {
     this._settlementEpoch++;
+    this._pendingContextChangedEpoch = null;
     return this._settlementEpoch;
   }
 
@@ -71,7 +73,20 @@ export class ProviderWrapper<P extends CommonProvider<AnyProviderStatus>, S exte
 
   advanceReconciliationEpoch(): number {
     this._reconciliationEpoch++;
+    this._pendingContextChangedEpoch = null;
     return this._reconciliationEpoch;
+  }
+
+  markPendingContextChanged(epoch: number): void {
+    this._pendingContextChangedEpoch = epoch;
+  }
+
+  consumePendingContextChanged(expectedEpoch: number): boolean {
+    if (this._pendingContextChangedEpoch !== expectedEpoch) {
+      return false;
+    }
+    this._pendingContextChangedEpoch = null;
+    return true;
   }
 
   get allContextChangesSettled() {
@@ -248,7 +263,7 @@ export abstract class OpenFeatureCommonAPI<
     return this.getActiveBindingsForProvider(provider)[0]?.[1];
   }
 
-  private isActiveWrapper(domain: string | undefined, wrapper: ProviderWrapper<P, AnyProviderStatus>): boolean {
+  protected isActiveWrapper(domain: string | undefined, wrapper: ProviderWrapper<P, AnyProviderStatus>): boolean {
     const currentWrapper = domain === undefined ? this._defaultProvider : this._domainScopedProviders.get(domain);
     return currentWrapper === wrapper;
   }

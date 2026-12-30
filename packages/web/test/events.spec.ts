@@ -1229,5 +1229,104 @@ describe('Events', () => {
         warnSpy.mockRestore();
       }
     });
+
+    it('emits ContextChanged once when a newer overlapping context change succeeds before an earlier pending one settles', async () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const testDomain = domain + '-overlap-second-finishes-first';
+        let resolveFirstChange!: () => void;
+        let callCount = 0;
+        const provider: Provider = {
+          metadata: { name: 'overlap-out-of-order-success' },
+          runsOn: 'client',
+          events: new OpenFeatureEventEmitter(),
+          onContextChange: () => {
+            callCount++;
+            if (callCount === 1) {
+              return new Promise<void>((resolve) => {
+                resolveFirstChange = resolve;
+              });
+            }
+            return Promise.resolve();
+          },
+          resolveBooleanEvaluation: () => ({ value: true }),
+          resolveStringEvaluation: () => ({ value: 'a' }),
+          resolveNumberEvaluation: () => ({ value: 1 }),
+          resolveObjectEvaluation: <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+        };
+
+        await OpenFeature.setProviderAndWait(testDomain, provider);
+        const client = OpenFeature.getClient(testDomain);
+        const errorSpy = jest.fn();
+        const contextChangedSpy = jest.fn();
+        client.addHandler(ProviderEvents.Error, errorSpy);
+        client.addHandler(ProviderEvents.ContextChanged, contextChangedSpy);
+
+        const firstPromise = OpenFeature.setContext(testDomain, { step: 1 });
+        await OpenFeature.setContext(testDomain, { step: 2 });
+
+        expect(client.providerStatus).toEqual(ProviderStatus.READY);
+        expect(contextChangedSpy).not.toHaveBeenCalled();
+
+        resolveFirstChange();
+        await firstPromise;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        expect(client.providerStatus).toEqual(ProviderStatus.READY);
+        expect(contextChangedSpy).toHaveBeenCalledTimes(1);
+        expect(errorSpy).not.toHaveBeenCalled();
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('emits deferred ContextChanged and ignores stale error when an earlier pending context change rejects after a newer one succeeded', async () => {
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        const testDomain = domain + '-overlap-first-rejects-after-second';
+        let rejectFirstChange!: (err: Error) => void;
+        let callCount = 0;
+        const provider: Provider = {
+          metadata: { name: 'overlap-stale-reject' },
+          runsOn: 'client',
+          events: new OpenFeatureEventEmitter(),
+          onContextChange: () => {
+            callCount++;
+            if (callCount === 1) {
+              return new Promise<void>((_, reject) => {
+                rejectFirstChange = reject;
+              });
+            }
+            return Promise.resolve();
+          },
+          resolveBooleanEvaluation: () => ({ value: true }),
+          resolveStringEvaluation: () => ({ value: 'a' }),
+          resolveNumberEvaluation: () => ({ value: 1 }),
+          resolveObjectEvaluation: <T extends JsonValue>(_: string, defaultValue: T) => ({ value: defaultValue }),
+        };
+
+        await OpenFeature.setProviderAndWait(testDomain, provider);
+        const client = OpenFeature.getClient(testDomain);
+        const errorSpy = jest.fn();
+        const contextChangedSpy = jest.fn();
+        client.addHandler(ProviderEvents.Error, errorSpy);
+        client.addHandler(ProviderEvents.ContextChanged, contextChangedSpy);
+
+        const firstPromise = OpenFeature.setContext(testDomain, { step: 1 });
+        await OpenFeature.setContext(testDomain, { step: 2 });
+
+        expect(client.providerStatus).toEqual(ProviderStatus.READY);
+
+        rejectFirstChange(new Error('stale failure'));
+        await firstPromise;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+
+        expect(client.providerStatus).toEqual(ProviderStatus.READY);
+        expect(contextChangedSpy).toHaveBeenCalledTimes(1);
+        expect(errorSpy).not.toHaveBeenCalled();
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
   });
 });

@@ -370,6 +370,21 @@ export class OpenFeatureAPI
     this._domainScopedContext.clear();
   }
 
+  private emitContextChanged(
+    domain: string | undefined,
+    wrapper: ProviderWrapper<Provider, ClientProviderStatus>,
+    providerName: string,
+  ): void {
+    if (!this.isActiveWrapper(domain, wrapper)) {
+      return;
+    }
+    wrapper.status = this._statusEnumType.READY;
+    this.getAssociatedEventEmitters(domain).forEach((emitter) => {
+      emitter?.emit(ProviderEvents.ContextChanged, { clientName: domain, domain, providerName });
+    });
+    this._apiEmitter?.emit(ProviderEvents.ContextChanged, { clientName: domain, domain, providerName });
+  }
+
   private async runProviderContextChangeHandler(
     domain: string | undefined,
     wrapper: ProviderWrapper<Provider, ClientProviderStatus>,
@@ -404,6 +419,11 @@ export class OpenFeatureAPI
 
     let hasPendingContextChange = false;
     const callEpoch = wrapper.advanceReconciliationEpoch();
+    const settleDeferredContextChanged = () => {
+      if (wrapper.allContextChangesSettled && wrapper.consumePendingContextChanged(wrapper.reconciliationEpoch)) {
+        this.emitContextChanged(domain, wrapper, providerName);
+      }
+    };
     try {
       if (typeof wrapper.provider.onContextChange === 'function') {
         const maybePromise = wrapper.provider.onContextChange(oldContext, newContext);
@@ -423,23 +443,30 @@ export class OpenFeatureAPI
           hasPendingContextChange = false;
         }
       }
-      if (callEpoch !== wrapper.reconciliationEpoch) {
+      if (!this.isActiveWrapper(domain, wrapper)) {
         return;
       }
-      // only run the event handlers, and update the state if the onContextChange method succeeded
-      wrapper.status = this._statusEnumType.READY;
-      if (wrapper.allContextChangesSettled) {
-        this.getAssociatedEventEmitters(domain).forEach((emitter) => {
-          emitter?.emit(ProviderEvents.ContextChanged, { clientName: domain, domain, providerName });
-        });
-        this._apiEmitter?.emit(ProviderEvents.ContextChanged, { clientName: domain, domain, providerName });
+      if (callEpoch === wrapper.reconciliationEpoch) {
+        wrapper.status = this._statusEnumType.READY;
+        if (wrapper.allContextChangesSettled) {
+          this.emitContextChanged(domain, wrapper, providerName);
+        } else {
+          // Defer ContextChanged until earlier in-flight context changes settle.
+          wrapper.markPendingContextChanged(callEpoch);
+        }
+        return;
       }
+      settleDeferredContextChanged();
     } catch (err) {
       // run error handlers instead
       if (hasPendingContextChange) {
         wrapper.decrementPendingContextChanges();
       }
+      if (!this.isActiveWrapper(domain, wrapper)) {
+        return;
+      }
       if (callEpoch !== wrapper.reconciliationEpoch) {
+        settleDeferredContextChanged();
         return;
       }
       wrapper.status = this._statusEnumType.ERROR;
