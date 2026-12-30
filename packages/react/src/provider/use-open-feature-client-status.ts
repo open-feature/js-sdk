@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useOpenFeatureClient } from './use-open-feature-client';
-import type { ProviderStatus } from '@openfeature/web-sdk';
+import type { Client, ProviderStatus } from '@openfeature/web-sdk';
 import { ProviderEvents } from '@openfeature/web-sdk';
 
 /**
@@ -10,21 +10,32 @@ import { ProviderEvents } from '@openfeature/web-sdk';
  */
 export function useOpenFeatureClientStatus(): ProviderStatus {
   const client = useOpenFeatureClient();
-  const [status, setStatus] = useState<ProviderStatus>(client.providerStatus);
+  const [snapshot, setSnapshot] = useState<{ client: Client; status: ProviderStatus }>(() => ({
+    client,
+    status: client.providerStatus,
+  }));
 
   useEffect(() => {
     const controller = new AbortController();
-    const updateStatus = () => setStatus(client.providerStatus);
+    const updateStatus = () => {
+      const status = client.providerStatus;
+      setSnapshot((previous) =>
+        previous.client === client && previous.status === status ? previous : { client, status },
+      );
+    };
     client.addHandler(ProviderEvents.ConfigurationChanged, updateStatus, { signal: controller.signal });
     client.addHandler(ProviderEvents.ContextChanged, updateStatus, { signal: controller.signal });
     client.addHandler(ProviderEvents.Error, updateStatus, { signal: controller.signal });
     client.addHandler(ProviderEvents.Ready, updateStatus, { signal: controller.signal });
     client.addHandler(ProviderEvents.Stale, updateStatus, { signal: controller.signal });
     client.addHandler(ProviderEvents.Reconciling, updateStatus, { signal: controller.signal });
+    // The provider may have changed status before these handlers were installed.
+    updateStatus();
     return () => {
       controller.abort();
     };
   }, [client]);
 
-  return status;
+  // A new client must not inherit the previous client's status before effects run.
+  return snapshot.client === client ? snapshot.status : client.providerStatus;
 }
