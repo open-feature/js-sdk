@@ -32,6 +32,10 @@ import type { Provider } from '../../provider';
 import { ProviderStatus } from '../../provider';
 import type { Client } from './../client';
 
+// Cores before registration-specific cancellation remove the latest matching callback.
+// Clients for the same domain share an emitter, so they must also share this lookup.
+const legacyHandlers = new WeakMap<InternalEventEmitter, WeakMap<EventHandler, Map<ProviderEvents, EventHandler[]>>>();
+
 type OpenFeatureClientOptions = {
   /**
    * @deprecated Use `domain` instead.
@@ -84,12 +88,29 @@ export class OpenFeatureClient implements Client {
     }
 
     const emitter = this.emitterAccessor();
-    if (options?.signal && emitter.addHandlerWithSignal) {
-      emitter.addHandlerWithSignal(eventType, handler, options.signal);
+    if (emitter.addHandlerWithSignal) {
+      if (options?.signal) emitter.addHandlerWithSignal(eventType, handler, options.signal);
+      else emitter.addHandler(eventType, handler);
     } else {
-      // Older compatible versions of core only support removal by callback.
-      emitter.addHandler(eventType, handler);
-      options?.signal?.addEventListener?.('abort', () => emitter.removeHandler(eventType, handler), { once: true });
+      const handlers = legacyHandlers.get(emitter) ?? new WeakMap<EventHandler, Map<ProviderEvents, EventHandler[]>>();
+      const events = handlers.get(handler) ?? new Map<ProviderEvents, EventHandler[]>();
+      const registrations = events.get(eventType) ?? [];
+      const registration: EventHandler = (details) => handler(details);
+      registrations.push(registration);
+      events.set(eventType, registrations);
+      handlers.set(handler, events);
+      legacyHandlers.set(emitter, handlers);
+      emitter.addHandler(eventType, registration);
+      options?.signal?.addEventListener?.(
+        'abort',
+        () => {
+          const index = registrations.indexOf(registration);
+          if (index < 0) return;
+          registrations.splice(index, 1);
+          emitter.removeHandler(eventType, registration);
+        },
+        { once: true },
+      );
     }
 
     const shouldRunNow = statusMatchesEvent(eventType, this.providerStatus);
@@ -109,7 +130,9 @@ export class OpenFeatureClient implements Client {
   }
 
   removeHandler(notificationType: ProviderEvents, handler: EventHandler): void {
-    this.emitterAccessor().removeHandler(notificationType, handler);
+    const emitter = this.emitterAccessor();
+    const registration = legacyHandlers.get(emitter)?.get(handler)?.get(notificationType)?.pop();
+    emitter.removeHandler(notificationType, registration ?? handler);
   }
 
   getHandlers(eventType: ProviderEvents) {
