@@ -88,11 +88,13 @@ export class OpenFeatureClient implements Client {
       return;
     }
 
-    this.emitterAccessor().addHandler(eventType, handler);
-    if (options?.signal && typeof options.signal.addEventListener === 'function') {
-      options.signal.addEventListener('abort', () => {
-        this.removeHandler(eventType, handler);
-      });
+    const emitter = this.emitterAccessor();
+    if (options?.signal && emitter.addHandlerWithSignal) {
+      emitter.addHandlerWithSignal(eventType, handler, options.signal);
+    } else {
+      // Older compatible versions of core only support removal by callback.
+      emitter.addHandler(eventType, handler);
+      options?.signal?.addEventListener?.('abort', () => emitter.removeHandler(eventType, handler), { once: true });
     }
 
     const shouldRunNow = statusMatchesEvent(eventType, this._providerStatus);

@@ -464,6 +464,42 @@ describe('Events', () => {
       expect(OpenFeature.getHandlers(eventType)).toHaveLength(0);
     });
 
+    it('keeps a replacement registered during immediate delivery when the original signal aborts', async () => {
+      const provider = new MockProvider();
+      await OpenFeature.setProviderAndWait(domain, provider);
+      const client = OpenFeature.getClient(domain);
+      const controller = new AbortController();
+      let calls = 0;
+      const handler = () => {
+        if (++calls === 1) {
+          client.removeHandler(ProviderEvents.Ready, handler);
+          client.addHandler(ProviderEvents.Ready, handler);
+          controller.abort();
+        }
+      };
+
+      client.addHandler(ProviderEvents.Ready, handler, { signal: controller.signal });
+      expect(calls).toBe(2);
+      provider.events?.emit(ProviderEvents.Ready);
+      expect(calls).toBe(3);
+      client.removeHandler(ProviderEvents.Ready, handler);
+      expect(client.getHandlers(ProviderEvents.Ready)).toHaveLength(0);
+    });
+
+    it.each(['API', 'client'])('aborts only the matching %s registration for a duplicate handler', (scope) => {
+      const target = scope === 'API' ? OpenFeature : OpenFeature.getClient(domain);
+      const controller = new AbortController();
+      const handler = jest.fn();
+      target.addHandler(ProviderEvents.ConfigurationChanged, handler, { signal: controller.signal });
+      target.addHandler(ProviderEvents.ConfigurationChanged, handler);
+      const replacement = target.getHandlers(ProviderEvents.ConfigurationChanged)[1];
+
+      controller.abort();
+      expect(target.getHandlers(ProviderEvents.ConfigurationChanged)).toEqual([replacement]);
+      target.removeHandler(ProviderEvents.ConfigurationChanged, handler);
+      expect(target.getHandlers(ProviderEvents.ConfigurationChanged)).toHaveLength(0);
+    });
+
     it.each(['API', 'client'])('stops %s delivery when the immediate handler aborts its signal', async (scope) => {
       const provider = new MockProvider();
       await OpenFeature.setProviderAndWait(domain, provider);

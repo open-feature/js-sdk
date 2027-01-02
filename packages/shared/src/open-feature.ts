@@ -179,16 +179,10 @@ export abstract class OpenFeatureCommonAPI<
       }
     });
 
-    // An immediate handler can abort its own subscription during replay.
-    if (options?.signal?.aborted) {
-      return;
-    }
-
-    this._apiEmitter.addHandler(eventType, handler);
-    if (options?.signal && typeof options.signal.addEventListener === 'function') {
-      options.signal.addEventListener('abort', () => {
-        this.removeHandler(eventType, handler);
-      });
+    if (options?.signal) {
+      this._apiEmitter.addHandlerWithSignal(eventType, handler, options.signal);
+    } else {
+      this._apiEmitter.addHandler(eventType, handler);
     }
   }
 
