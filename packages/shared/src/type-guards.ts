@@ -19,10 +19,10 @@ export function stringOrUndefined(value: unknown): string | undefined {
 /**
  * Checks whether the parameter is an object.
  * @param {unknown} value The value to check
- * @returns {value is string} True if the value is an object
+ * @returns {value is T} True if the value is a non-null object
  */
 export function isObject<T extends object>(value: unknown): value is T {
-  return typeof value === 'object';
+  return typeof value === 'object' && value !== null;
 }
 
 /**
