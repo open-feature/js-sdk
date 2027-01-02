@@ -437,9 +437,20 @@ describe('Events', () => {
       expect(OpenFeature.getHandlers(eventType)).toHaveLength(0);
     });
 
-    it('keeps a replacement registered during immediate delivery when the original signal aborts', async () => {
+    function useLegacyEmitter() {
+      // Only this domain sees the old core interface. Preserve the implementation
+      // of addHandler, which delegates to addHandlerWithSignal in current core.
+      const emitter = OpenFeature['buildAndCacheEventEmitterForClient'](domain);
+      Object.defineProperties(emitter, {
+        addHandler: { value: emitter.addHandlerWithSignal.bind(emitter) },
+        addHandlerWithSignal: { value: undefined },
+      });
+    }
+
+    it.each(['current', 'legacy'])('keeps the replacement on abort with %s core', async (core) => {
       const provider = new MockProvider();
       await OpenFeature.setProviderAndWait(domain, provider);
+      if (core === 'legacy') useLegacyEmitter();
       const client = OpenFeature.getClient(domain);
       const controller = new AbortController();
       let calls = 0;
@@ -459,7 +470,8 @@ describe('Events', () => {
       expect(client.getHandlers(ProviderEvents.Ready)).toHaveLength(0);
     });
 
-    it.each(['API', 'client'])('aborts only the matching %s registration for a duplicate handler', (scope) => {
+    it.each(['API', 'client', 'legacy client'])('aborts only the matching %s registration', (scope) => {
+      if (scope === 'legacy client') useLegacyEmitter();
       const target = scope === 'API' ? OpenFeature : OpenFeature.getClient(domain);
       const controller = new AbortController();
       const handler = jest.fn();
