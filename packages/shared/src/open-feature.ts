@@ -161,6 +161,9 @@ export abstract class OpenFeatureCommonAPI<
     }
 
     [...new Map([[undefined, this._defaultProvider]]), ...this._domainScopedProviders].forEach((keyProviderTuple) => {
+      if (options?.signal?.aborted) {
+        return;
+      }
       const domain = keyProviderTuple[0];
       const provider = keyProviderTuple[1].provider;
       const status = keyProviderTuple[1].status;
@@ -175,6 +178,11 @@ export abstract class OpenFeatureCommonAPI<
         }
       }
     });
+
+    // An immediate handler can abort its own subscription during replay.
+    if (options?.signal?.aborted) {
+      return;
+    }
 
     this._apiEmitter.addHandler(eventType, handler);
     if (options?.signal && typeof options.signal.addEventListener === 'function') {

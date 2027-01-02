@@ -437,6 +437,22 @@ describe('Events', () => {
       expect(OpenFeature.getHandlers(eventType)).toHaveLength(0);
     });
 
+    it.each(['API', 'client'])('stops %s delivery when the immediate handler aborts its signal', async (scope) => {
+      const provider = new MockProvider();
+      await OpenFeature.setProviderAndWait(domain, provider);
+      await OpenFeature.setProviderAndWait(new MockProvider());
+      const target = scope === 'API' ? OpenFeature : OpenFeature.getClient(domain);
+      const controller = new AbortController();
+      const handler = jest.fn(() => controller.abort());
+
+      target.addHandler(ProviderEvents.Ready, handler, { signal: controller.signal });
+      expect(handler).toHaveBeenCalledTimes(1);
+      expect(target.getHandlers(ProviderEvents.Ready)).toHaveLength(0);
+
+      provider.events?.emit(ProviderEvents.Ready);
+      expect(handler).toHaveBeenCalledTimes(1);
+    });
+
     it.each(['API', 'client'])('ignores %s handlers when the signal has already been aborted', async (scope) => {
       const provider = new MockProvider();
       await OpenFeature.setProviderAndWait(domain, provider);

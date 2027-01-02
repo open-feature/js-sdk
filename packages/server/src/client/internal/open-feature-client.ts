@@ -89,6 +89,12 @@ export class OpenFeatureClient implements Client {
     }
 
     this.emitterAccessor().addHandler(eventType, handler);
+    if (options?.signal && typeof options.signal.addEventListener === 'function') {
+      options.signal.addEventListener('abort', () => {
+        this.removeHandler(eventType, handler);
+      });
+    }
+
     const shouldRunNow = statusMatchesEvent(eventType, this._providerStatus);
 
     if (shouldRunNow) {
@@ -102,12 +108,6 @@ export class OpenFeatureClient implements Client {
       } catch (err) {
         this._logger?.error('Error running event handler:', err);
       }
-    }
-
-    if (options?.signal && typeof options.signal.addEventListener === 'function') {
-      options.signal.addEventListener('abort', () => {
-        this.removeHandler(eventType, handler);
-      });
     }
   }
 
